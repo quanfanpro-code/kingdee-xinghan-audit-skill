@@ -1,0 +1,7 @@
+﻿timestamp	commit	skill	old_score	new_score	status	dimension	note	eval_mode
+2026-12-02	5dd84e5	xinghan-audit	-	63.7	baseline	八个读评维度及实测	对裸跑0胜1平1负；检查项5/8，裸跑8/8。	e2-dev
+2026-12-02	candidate	xinghan-audit	-	1胜1平0负	keep	完整性	三评委中位数检查项6/8→8/8；附件3票明确胜、账表3票平。	e2-dev
+2026-12-02	candidate	xinghan-audit	-	0胜2平0负	accept	留出集	原版8/8、候选8/8。	e2-holdout
+2026-12-02	candidate	xinghan-audit	-	95.2	final	八个读评维度及实测	对裸跑1胜1平0负，双方均8/8；附件说明轻微偏好。	e2-dev
+2026-12-02	candidate	xinghan-audit	-	4/4；0/4	measured	触发	同一组8个请求，两版均命中4/4、误触0/4。	trigger
+2026-12-02	candidate	xinghan-audit	-	223/133/161	verified	三类账表	科目余额表、明细分类账、现金流量表均已核对显示记录数；凭证列表仅记录屏幕可见16行分录。	e3

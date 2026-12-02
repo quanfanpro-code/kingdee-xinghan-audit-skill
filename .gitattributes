@@ -1,0 +1,4 @@
+# 独立评估按原始字节核对样本摘要，Windows 检出时也应保留样本换行。
+tests/darwin/fixtures/** -text
+tests/darwin/fixtures/**/*.txt whitespace=trailing-space,cr-at-eol
+tests/darwin/fixtures/**/*.pdf binary

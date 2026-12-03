@@ -1,0 +1,408 @@
+﻿"""在当前登录的星瀚网页中串行取数，校验工作簿后保存。"""
+
+import argparse
+from datetime import datetime
+from decimal import Decimal
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+from shutil import which
+from subprocess import run, TimeoutExpired
+import sys
+from time import monotonic, sleep, time
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from openpyxl import Workbook, load_workbook
+
+from 归档凭证附件 import 文件名字段
+
+
+功能 = {
+    "凭证": ("gl_voucher", "列表"),
+    "模式凭证": ("gl_templatevoucher", "树形列表"),
+    "凭证汇总表": ("gl_vouchersummary", "报表"),
+    "余额结转清单": ("gl_balance_carry_over", "报表"),
+    "科目余额表": ("gl_rpt_accountbalance", "报表"),
+    "总分类账": ("gl_rpt_generalledger", "报表"),
+    "明细分类账": ("gl_rpt_subledger", "报表"),
+    "日报表": ("gl_rpt_daily", "日期报表"),
+    "核算维度余额表": ("gl_rpt_assistbalance", "维度报表"),
+    "辅助核算维度余额表": ("gl_rpt_assistactbalance", "维度报表"),
+    "辅助总账": ("gl_assisttotal", "维度报表"),
+    "辅助明细账": ("gl_rpt_subsidiaryledger", "维度报表"),
+    "多组织辅助明细账": ("t_rpt_aux_subledger", "维度报表"),
+    "多栏账": ("gl_rpt_multcolumnaccount", "方案报表"),
+    "调汇历史信息表": ("gl_rpt_adjustrate", "报表"),
+    "多维数据分析表": ("gl_rpt_accbalance_qing", "分析"),
+    "新旧科目余额对照表": ("gl_rpt_balance_accountref", "报表"),
+    "现金流量查询": ("gl_cashflowlist", "列表"),
+    "现金流量表": ("gl_rpt_cashflow", "报表"),
+    "账龄分析表": ("gl_rpt_agingschedule", "账龄"),
+}
+
+别名 = {"序时账": "凭证", "现流明细": "现金流量查询", "现金流量明细": "现金流量查询", "多维分析": "多维数据分析表",
+      "账龄": "账龄分析表", "总账": "总分类账", "余额表": "科目余额表", "明细账": "明细分类账"}
+任务字段 = {"功能", "组织", "账簿", "期间", "开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止",
+          "科目", "维度", "方案", "日期预设", "状态", "凭证类型", "凭证号", "附件"}
+
+
+def 校验任务(输入):
+    if not isinstance(输入, dict):
+        raise ValueError("每项任务须为一个对象")
+    未知字段 = 输入.keys() - 任务字段
+    if 未知字段:
+        raise ValueError("任务含固定入口未支持的条件：" + "、".join(sorted(未知字段)))
+    任务 = {k: v.strip() if isinstance(v, str) else v for k, v in 输入.items()}
+    名称 = 任务.get("功能", "")
+    名称 = 别名.get(名称, 名称)
+    if 名称 not in 功能:
+        raise ValueError("功能不在总账目录中")
+    if not 任务.get("组织"):
+        raise ValueError("请填写核算组织全称")
+    _, 类别 = 功能[名称]
+    for 字段 in ("期间", "开始期间", "结束期间"):
+        if 任务.get(字段):
+            匹配 = re.fullmatch(r"([1-9][0-9]{3})年(?:第)?0*([1-9][0-9]?)期", 任务[字段])
+            if not 匹配:
+                raise ValueError("期间应写成对应的会计年份和期数")
+            任务[字段] = f"{匹配[1]}年{匹配[2]}期"
+    if 类别 not in ("日期报表", "账龄", "树形列表", "专用"):
+        if not 任务.get("期间") and not (任务.get("开始期间") and 任务.get("结束期间")):
+            raise ValueError("请填写会计期间或者起止期间")
+    if 类别 == "列表" and not 任务.get("期间"):
+        raise ValueError("分页列表须为每项任务明确一个会计期间")
+    if 任务.get("状态") and (名称 != "凭证" or 任务["状态"] != "全部"):
+        raise ValueError("固定凭证列表入口支持全部状态。单独查指定状态需采用该列表的状态筛选")
+    if 任务.get("科目") and 类别 in ("列表", "树形列表"):
+        raise ValueError("固定列表入口未支持按科目筛选，请改用对应的明细账或页面筛选")
+    if not 任务.get("附件") and (任务.get("凭证类型") or 任务.get("凭证号")):
+        raise ValueError("固定入口的凭证号筛选用于指定凭证的附件查看")
+    日期字段 = ("记账截止", "账龄截止") if 类别 == "账龄" else (
+        ("起日", "止日") if 类别 == "日期报表" or 任务.get("起日") or 任务.get("止日") else ())
+    日期值 = []
+    for 字段 in 日期字段:
+        try:
+            日期 = datetime.strptime(任务.get(字段, ""), "%Y-%m-%d")
+            if 日期.strftime("%Y-%m-%d") != 任务[字段]:
+                raise ValueError("日期格式不统一")
+            日期值.append(日期)
+        except ValueError:
+            raise ValueError(f"请填写有效的{字段}，格式为年-月-日") from None
+    if len(日期值) == 2 and 日期值[0] > 日期值[1]:
+        raise ValueError("日期起点晚于终点")
+    if 类别 == "维度报表" and not 任务.get("维度"):
+        raise ValueError("请填写核算维度")
+    if 类别 == "方案报表" and not 任务.get("方案"):
+        raise ValueError("请填写多栏账方案")
+    if 任务.get("附件"):
+        if 名称 != "凭证" or 任务["附件"] not in ("影像", "发票", "回单"):
+            raise ValueError("附件类型须为凭证影像、发票或回单")
+        if not all(任务.get(key) for key in ("账簿", "凭证类型", "凭证号", "期间")):
+            raise ValueError("查看附件需要账簿、期间、凭证类型和完整号码")
+    任务["功能"] = 名称
+    return 任务
+
+
+金额字段 = {"debitlocal", "creditlocal", "debitlocamount", "creditlocamount", "maincfamount", "suppcfamount",
+          "amount", "yearamount", "beginlocal", "endlocal", "yeardebitlocal", "yearcreditlocal"}
+金额格式 = re.compile(r"^([-−]?)\s*[￥¥]\s*([-−]?[0-9,]+(?:\.[0-9]+)?)$")
+
+
+def 单元格值(字段, 值):
+    if 值 is None or 值 == "":
+        return None
+    if 字段 in {"bookeddate", "bizdate", "issuetime"}:
+        return datetime.fromisoformat(值[0] if isinstance(值, list) else 值)
+    if isinstance(值, list) and 字段 in {"assgrp", "maincfassgrp"}:
+        项目 = [f"{项['alias']}：{项['v'][1]}" for 项 in 值 if isinstance(项, dict) and 项.get("alias")
+              and isinstance(项.get("v"), list) and len(项["v"]) > 1 and 项["v"][1]]
+        return "、".join(项目) or None
+    if isinstance(值, list) and 字段 in 金额字段 and len(值) == 2 and isinstance(值[1], (int, float)):
+        return None if 值[0] is None else Decimal(str(值[1]))
+    if isinstance(值, list):
+        值 = 值[0] if 值 else None
+    if isinstance(值, str) and (匹配 := 金额格式.fullmatch(值.strip())):
+        return Decimal("".join(匹配.groups()).replace(",", "").replace("−", "-"))
+    if 值 is None or isinstance(值, (str, int, float, bool)):
+        return 值
+    raise ValueError(f"遇到无法无损写入的列 {字段}")
+
+
+def 生成工作簿(名称, 数据):
+    列, 行 = 数据["columns"], 数据["rows"]
+    if len(行) != 数据["total"] or any(len(条) != len(列) for 条 in 行):
+        raise ValueError("实际数据行数或列数与来源不一致")
+    if not 列:
+        raise ValueError("查询缺少已核实的表头")
+    表头 = [标题 for _, 标题 in 列]
+    原表 = Workbook()
+    页 = 原表.active
+    页.title = 名称
+    页.append(表头)
+    处理后 = []
+    for 行号, 条 in enumerate(行, 2):
+        新行 = [单元格值(字段, 值) for (字段, _), 值 in zip(列, 条, strict=True)]
+        处理后.append(新行)
+        for 列号, 值 in enumerate(新行, 1):
+            格 = 页.cell(行号, 列号, 值)
+            if isinstance(值, str):
+                格.data_type = "s"
+    页.freeze_panes = "A2"
+    with BytesIO() as 文件:
+        原表.save(文件)
+        文件.seek(0)
+        回读 = load_workbook(文件, read_only=True, data_only=True)
+        try:
+            实际行 = 回读.active.values
+            if next(实际行) != tuple(表头):
+                raise ValueError("工作簿回读表头不一致")
+            for 已写, 实际 in zip(处理后, 实际行, strict=True):
+                for a, b in zip(已写, 实际, strict=True):
+                    if isinstance(a, (Decimal, float)):
+                        相同 = b is not None and abs(Decimal(str(a)) - Decimal(str(b))) < Decimal("0.000001")
+                    else:
+                        相同 = a == b
+                    if not 相同:
+                        raise ValueError("工作簿回读数据不一致")
+        finally:
+            回读.close()
+        return 文件.getvalue()
+
+
+def 启动命令():
+    npm = which("opencli")
+    安装目录 = [Path(npm).parent] if npm else []
+    if os.environ.get("APPDATA"):
+        安装目录.append(Path(os.environ["APPDATA"]) / "npm")
+    node = which("node")
+    for 目录 in 安装目录:
+        包 = 目录 / "node_modules" / "@jackwener" / "opencli"
+        if node and (包 / "package.json").is_file():
+            配置 = json.loads((包 / "package.json").read_text(encoding="utf-8-sig"))
+            入口 = 包 / 配置["bin"]["opencli"]
+            if 入口.is_file():
+                return [node, str(入口)]
+    if npm and Path(npm).suffix.lower() == ".exe":
+        return [npm]
+    raise ValueError("未找到可以直接运行的 OpenCLI。先按技能说明连接并检查本机安装")
+
+
+class 会话:
+    def __init__(self, 入口, 配置):
+        self.入口 = 入口
+        self.命令 = 启动命令()
+        self.配置 = ["--profile", 配置] if 配置 else []
+        self.前缀 = ["browser", "--session", "xinghan-" + uuid4().hex[:12], "--window", "background"]
+        self.页 = None
+        self.当前页面 = None
+        self.已安装动作 = False
+        self.网页程序 = Path(__file__).with_name("星瀚后台取数.js").read_text(encoding="utf-8-sig").strip()
+
+    def 浏览器(self, *参数):
+        try:
+            r = run([*self.命令, *self.配置, *self.前缀, *参数], capture_output=True, encoding="utf-8", timeout=35)
+        except TimeoutExpired:
+            raise ValueError("后台浏览器操作超时，当前项没有确认完成") from None
+        try:
+            结果 = json.loads(r.stdout)
+        except ValueError:
+            raise ValueError("OpenCLI 未返回结构化结果，请检查连接") from None
+        if not 结果.get("ok"):
+            raise ValueError(f"后台浏览器未完成操作，代码 {结果.get('error', {}).get('code', '未知')}")
+        return 结果["data"]
+
+    def 打开(self, 标识, 类别):
+        表单 = f"bos_list&billFormId={标识}&type=list" if 类别 == "列表" else (
+            f"bos_treelist&billFormId={标识}&type=list" if 类别 == "树形列表" else 标识)
+        if self.页 and self.当前页面 == 表单:
+            return
+        地址 = self.入口 + "index.html?formId=" + 表单
+        self.页 = self.浏览器("tab", "new", 地址)["page"]
+        self.当前页面 = 表单
+        self.已安装动作 = False
+
+    def 页面(self, 动作, **参数):
+        内容 = json.dumps({"动作": 动作, **参数}, ensure_ascii=False)
+        调用 = f"window.__星瀚固定动作({内容})"
+        if self.已安装动作:
+            返回 = self.浏览器("eval", "--tab", self.页,
+                             f'typeof window.__星瀚固定动作 === "function" ? {调用} : {{未安装动作:true}}')
+            if 返回 and 返回.get("未安装动作"):
+                self.已安装动作 = False
+        if not self.已安装动作:
+            返回 = self.浏览器("eval", "--tab", self.页, f"(window.__星瀚固定动作 = ({self.网页程序}), {调用})")
+            self.已安装动作 = not (返回 and 返回.get("未就绪"))
+        if 返回 and 返回.get("错误") and 动作 == "准备" and 返回.get("未就绪"):
+            return None
+        if 返回 and 返回.get("错误"):
+            raise ValueError(返回["错误"])
+        return 返回
+
+    def 等待(self, 动作, **参数):
+        结束 = monotonic() + 30
+        while monotonic() < 结束:
+            返回 = self.页面(动作, **参数)
+            if 返回 and 返回.get("完成"):
+                return 返回
+            sleep(0.35)
+        字段 = 参数.get("字段")
+        raise ValueError(f"网页没有确认完成「{字段 or 动作}」")
+
+    def 关闭(self):
+        if self.页:
+            try:
+                self.浏览器("close")
+            finally:
+                self.页 = self.当前页面 = None
+
+
+def 浏览器下载目录():
+    import winreg
+
+    目录标记 = "{374DE290-123F-4565-9164-39C4925E467B}"
+    路径 = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 路径) as key:
+            return Path(os.path.expandvars(winreg.QueryValueEx(key, 目录标记)[0]))
+    except OSError:
+        return Path.home() / "Downloads"
+
+
+def 导出轻分析(浏览, 参数):
+    目录 = 浏览器下载目录()
+    开始时间 = time()
+    浏览.页面("轻分析菜单", **参数)
+    浏览.等待("轻分析格式", **参数)
+    浏览.等待("轻分析确认", **参数)
+    结束 = monotonic() + 30
+    while monotonic() < 结束:
+        候选 = [p for p in 目录.glob("*.xlsx") if p.stat().st_mtime >= 开始时间]
+        if len(候选) > 1:
+            raise ValueError("轻分析导出期间出现多个新工作簿，无法确认文件归属")
+        if 候选:
+            内容 = 候选[0].read_bytes()
+            try:
+                book = load_workbook(BytesIO(内容), read_only=True, data_only=True)
+            except (ValueError, OSError):
+                sleep(0.3)
+                continue
+            try:
+                s = book.active
+                表头 = next(s.values)
+                if "科目" not in 表头 or s.max_row < 2:
+                    raise ValueError("轻分析工作簿缺少与当前报表对应的数据")
+                return {"文件内容": 内容, "total": s.max_row - 1, "列数": s.max_column}
+            finally:
+                book.close()
+        sleep(0.4)
+    raise ValueError("轻分析导出已发起，浏览器尚未保存可确认的工作簿")
+
+
+def 执行一项(浏览, 任务):
+    名称 = 任务["功能"]
+    标识, 类别 = 功能[名称]
+    浏览.打开(标识, 类别)
+    浏览.当前页面 = None
+    参数 = dict(任务=任务, 标识=标识, 类别=类别)
+    调整次数 = {}
+    while 待设置 := 浏览.等待("准备", **参数).get("待设置"):
+        条件 = 待设置[0]
+        字段 = 条件["字段"]
+        调整次数[字段] = 调整次数.get(字段, 0) + 1
+        if 调整次数[字段] > 2:
+            raise ValueError(f"当前页面的「{字段}」条件反复重置")
+        浏览.页面("打开选择", **参数, 字段=条件["字段"], 值=条件["值"])
+        浏览.等待("选择", **参数, 字段=条件["字段"], 值=条件["值"])
+    浏览.页面("开始", **参数)
+    while True:
+        回报 = 浏览.等待("进度", **参数)
+        if 回报.get("轻分析"):
+            return 导出轻分析(浏览, 参数)
+        if 回报.get("下一页") is None:
+            if 回报.get("专用结果"):
+                return 回报
+            if 任务.get("附件"):
+                浏览.页面("附件定位", **参数)
+                浏览.等待("附件选中", **参数)
+                浏览.页面("附件入口", **参数)
+                if 任务["附件"] == "回单":
+                    浏览.等待("回单命令", **参数)
+                return 浏览.等待("附件结果", **参数)
+            return 浏览.页面("结果", **参数)
+        浏览.页面("翻页", **参数, 页=回报["下一页"])
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--列功能", action="store_true")
+    p.add_argument("--入口", help="已在财务共享中确认的星瀚业务根地址")
+    p.add_argument("--配置", help="本次选中的 OpenCLI 浏览器配置")
+    p.add_argument("--任务", type=Path, help="输入任务清单")
+    p.add_argument("--输出目录", type=Path)
+    a = p.parse_args()
+    if a.列功能:
+        print(json.dumps(list(功能), ensure_ascii=False))
+        return 0
+    if not a.入口 or not a.任务 or not a.输出目录:
+        p.error("请提供业务入口、任务清单和输出目录")
+    u = urlsplit(a.入口)
+    if u.scheme not in {"http", "https"} or not u.hostname or u.username or u.query or u.fragment or u.path != "/ierp/":
+        p.error("业务入口须是已确认的星瀚业务根地址")
+    raw = json.loads(a.任务.read_text(encoding="utf-8-sig"))
+    队列 = [校验任务(t) for t in (raw if isinstance(raw, list) else [raw])]
+    a.输出目录.mkdir(parents=True, exist_ok=True)
+    进度 = a.输出目录 / "星瀚任务清单.jsonl"
+    已完 = {}
+    if 进度.exists():
+        for 行 in 进度.read_text(encoding="utf-8-sig").splitlines():
+            r = json.loads(行)
+            if r.get("文件") and r.get("摘要"):
+                已完[r["任务"]] = r
+    浏览 = 会话(a.入口, a.配置)
+    失败 = False
+    try:
+        for 任务 in 队列:
+            序号 = sha256(json.dumps(任务, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            成果 = 已完.get(序号)
+            if 成果:
+                文件 = Path(成果["文件"])
+                if 文件.is_file() and 文件.parent.resolve() == a.输出目录.resolve() and sha256(文件.read_bytes()).hexdigest() == 成果["摘要"]:
+                    print(json.dumps({**成果, "复用": True}, ensure_ascii=False), flush=True)
+                    continue
+            try:
+                数据 = 执行一项(浏览, 任务)
+                if 数据.get("专用结果"):
+                    记录 = {"任务": 序号, "功能": 任务["功能"], "结果": 数据["专用结果"]}
+                else:
+                    内容 = 数据.get("文件内容") or 生成工作簿(任务["功能"], 数据)
+                    范围 = 任务.get("期间") or "_".join(任务.get(k, "") for k in ("开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止")).strip("_")
+                    前缀 = 文件名字段(f"{任务['组织']}_{任务['功能']}_{范围}_{序号[:8]}")
+                    文件 = a.输出目录 / (前缀 + ".xlsx")
+                    with 文件.open("xb") as f:
+                        f.write(内容)
+                    列数 = 数据["列数"] if "列数" in 数据 else len(数据["columns"])
+                    记录 = {"任务": 序号, "功能": 任务["功能"], "行数": 数据["total"], "列数": 列数,
+                          "文件": str(文件.resolve()), "摘要": sha256(内容).hexdigest()}
+                    已完[序号] = 记录
+            except ValueError as e:
+                失败 = True
+                记录 = {"任务": 序号, "功能": 任务["功能"], "失败": str(e)}
+            except FileExistsError:
+                失败 = True
+                记录 = {"任务": 序号, "功能": 任务["功能"], "失败": "输出位置已有同名文件，请先核对现有成果"}
+            记录["范围"] = {k: v for k, v in 任务.items() if k != "功能" and v}
+            with 进度.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(记录, ensure_ascii=False) + "\n")
+            print(json.dumps(记录, ensure_ascii=False), flush=True)
+    finally:
+        浏览.关闭()
+    return int(失败)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

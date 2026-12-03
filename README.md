@@ -121,3 +121,23 @@
 | 票面已保存 | 有一份能打开、可查看的发票 PDF，来源写在清单里。 | 打开票面核对发票。若工作底稿另外要求开票方提供的原件，可按清单票号补取。 |
 
 📌 实际复核使用了 Edge。已核对序时账、现流明细、总分类账、账龄和多维分析的样本，下载过凭证影像和归档银行回单原件。脚本也按凭证及票号自动保存过一份可打开的发票票面。 [查看接口实测记录](docs/reviews/2026-12-03-接口替换复核.md) · [查看总账网页实测记录](docs/reviews/2026-12-03-总账网页复核.md) · [查看首次独立复核记录](docs/reviews/2026-12-02-独立复核-review.md) · [开源许可证](LICENSE)
+
+## 🗓️ 更新记录
+
+### 2026 年 12 月 3 日
+
+- ⚙️ **21:53｜查账接口和发票自动保存。** 日期和状态筛选、凭证定位、账表分批、轻分析导出和回单归档改用已验证的网页接口或页面命令。发票从查关联票号到保存票面由固定脚本完成。任务结束时关闭自开的浏览器标签，网页接口不可用时才保留必要的后台滚动。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/fbb919ea61decf7cbc8f861d4ea8d1d0e190f5e0)
+- 🧾 **21:05｜把能看到的发票票面保存下来。** 新增按凭证和票号归档的方式。已有 PDF 原样保存，已有票面图片按顺序合成 PDF，文件名和清单注明票面来源。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/e6051d12ad11bcb6421d11b4361c624cedf5c27b)
+- 🏦 **20:42｜自动取归档银行回单。** 按凭证逐张查询并保存回单原件，校验能打开后写入清单。续做时可核对并复用已有文件。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/1b6a7eabfea8479cd7f56f82784efa54a6bf4073)
+- 📊 **18:09｜总账查账改走固定入口。** 把取数、翻页和结果校验做成可重复运行的程序，按清单串行执行。新增序时账、现金流量明细、账龄和多维分析的使用说明，并公开总账下 20 项功能的网页复核结果。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/1957950cbdaad8699b9dc85472380d054981b987)
+- 📅 **15:39｜补齐历史日期、批量取件和交接规则。** 记录当时在日历里设置日期的方法、后台操作及换助手续做方式。下载范围已经明确时，超过 20 份也按原范围继续，并记录实取和缺件数。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/e1a9d31af65999100e2f278b55cbab2cab789b25)
+- 📁 **10:06｜统一凭证附件命名。** 将公司全称、会计年份、期间和完整凭证字号写进文件名。逐份编附件序号，合并阅读件单独命名，续做时按清单沿用已有编号。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/b633c75fe5b5c5928fa00852810d22231cf49865)
+- 📖 **09:49｜补全从安装到验收的使用步骤。** 用可照抄的任务示例说明交给助手哪些资料、账表和附件是怎样取回来的，以及怎样看交付结果和待补资料。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/3756cb35aea15b89349b19cb4b47441b7aded6c1)
+- 📝 **09:38｜补充完整查账实例。** 用一张科目余额表讲清筛选、分页、保存和重新打开检查，并举例说明三类账表和凭证附件各适合核对什么。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/1dc831e95507c18135a45855905572b8d70d959b)
+- 🌐 **09:30｜浏览器准备交给助手。** 把 OpenCLI、Edge 或 Chrome 的准备与连接检查写进技能，面向使用者的说明保留需要提供的网址、账号登录和任务范围。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/ea83eb2d2298907f58ef163b58646ce8af103f4d)
+
+### 2026 年 12 月 2 日
+
+- 🔍 **17:25｜修复附件漏页和覆盖问题。** 多页扫描按页合并，遇到缺件、文件损坏或同名时明确报错并保护已有文件。补充三张账表回读、发票票面与影像取证的真机记录，以及达尔文独立盲评。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/6281b01b505e60ee74d71530e74c553c5d7c69f5)
+- 📘 **16:39｜首次改写面向使用者的 README。** 用日常说法和例子说明怎么交代查账任务、怎样取回资料，以及交付时要核对哪些结果。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/5dd84e5fec92691cd84be5612e2caa744bfa6761)
+- 🚀 **16:35｜首次公开发布。** 发布脱敏的金蝶星瀚审计取数技能，涵盖只读查账、凭证附件查看、图片和文档合并，以及基本测试。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/a97db2187d3b6881e32b0f9dcd7ba4c49874b471)

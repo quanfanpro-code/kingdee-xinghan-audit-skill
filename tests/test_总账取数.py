@@ -39,6 +39,38 @@ class 总账取数测试(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "指定状态"):
             校验任务({"功能": "序时账", "组织": "样本公司", "期间": "2026年7期", "状态": "已审核"})
 
+    def test_回单下载与单纯查看分开授权(self):
+        任务 = {"功能": "凭证", "组织": "样本公司", "账簿": "主账簿", "期间": "2026年7期",
+              "凭证类型": "记字", "凭证号": "00123", "附件": "回单"}
+        self.assertNotIn("下载原件", 校验任务(任务))
+        self.assertIs(校验任务({**任务, "下载原件": True})["下载原件"], True)
+        with self.assertRaisesRegex(ValueError, "下载原件"):
+            校验任务({**任务, "下载原件": "是"})
+        with self.assertRaisesRegex(ValueError, "下载原件"):
+            校验任务({**任务, "附件": "影像", "下载原件": True})
+
+    def test_归档入口须与本次网站和凭证对应(self):
+        from 星瀚查账 import 归档地址
+        入口 = "https://example.invalid/ierp/"
+        归档页 = 入口 + "?formId=eafc_voucher_details&eafcdetailviewId=test"
+        self.assertEqual(归档地址(入口, 归档页), 归档页)
+        for 地址 in (归档页.replace("example.invalid", "other.invalid"), 入口 + "?formId=eafc_voucher_details",
+                   入口 + "attachment/preview.do?path=%2Ftest.pdf"):
+            with self.subTest(地址=地址), self.assertRaises(ValueError):
+                归档地址(入口, 地址)
+
+    def test_回单须是可完整读取的原件格式(self):
+        from 星瀚查账 import 校验归档PDF
+        from pypdf import PdfWriter
+        原件 = BytesIO()
+        文档 = PdfWriter()
+        文档.add_blank_page(width=100, height=100)
+        文档.write(原件)
+        self.assertEqual(校验归档PDF(原件.getvalue()), 1)
+        for 数据 in (b"<html>login</html>", 原件.getvalue()[:30]):
+            with self.assertRaisesRegex(ValueError, "PDF"):
+                校验归档PDF(数据)
+
     def test_导出保留前导零和文本并回读数值(self):
         data = {"total": 1, "columns": [["billno", "凭证号"], ["edescription", "摘要"], ["debitlocal", "借方"]],
                 "rows": [["00037", "=原样文本", ["￥1,240.60", 1240.6]]]}

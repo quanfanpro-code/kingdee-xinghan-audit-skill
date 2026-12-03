@@ -49,7 +49,7 @@ from 归档凭证附件 import 文件名字段, 归档
 别名 = {"序时账": "凭证", "现流明细": "现金流量查询", "现金流量明细": "现金流量查询", "多维分析": "多维数据分析表",
       "账龄": "账龄分析表", "总账": "总分类账", "余额表": "科目余额表", "明细账": "明细分类账"}
 任务字段 = {"功能", "组织", "账簿", "期间", "开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止",
-          "科目", "维度", "方案", "日期预设", "状态", "凭证类型", "凭证号", "附件", "下载原件"}
+          "科目", "维度", "方案", "日期预设", "状态", "凭证类型", "凭证号", "附件", "下载原件", "保存票面", "发票号"}
 
 
 def 校验任务(输入):
@@ -110,6 +110,11 @@ def 校验任务(输入):
             raise ValueError("下载原件须填布尔值")
         if 任务["下载原件"] and 任务.get("附件") != "回单":
             raise ValueError("固定入口的下载原件目前支持归档银行回单")
+    if "保存票面" in 任务:
+        if type(任务["保存票面"]) is not bool or (任务["保存票面"] and 任务.get("附件") != "发票"):
+            raise ValueError("保存票面须使用布尔值，开启时附件须为发票")
+    if "发票号" in 任务 and (not 任务.get("保存票面") or not isinstance(任务["发票号"], str) or not 任务["发票号"]):
+        raise ValueError("发票号用于指定要保存的完整票号，须以文本填写")
     任务["功能"] = 名称
     return 任务
 
@@ -207,12 +212,14 @@ class 会话:
         self.页 = None
         self.当前页面 = None
         self.已安装动作 = False
-        self.归档程序页 = None
+        self.已装辅助 = {}
+        self.接口页 = None
         self.网页程序 = Path(__file__).with_name("星瀚后台取数.js").read_text(encoding="utf-8-sig").strip()
 
     def 浏览器(self, *参数):
+        环境 = os.environ | {"OPENCLI_CLOSE_OWNED_TAB": "1"} if 参数 == ("close",) else None
         try:
-            r = run([*self.命令, *self.配置, *self.前缀, *参数], capture_output=True, encoding="utf-8", timeout=35)
+            r = run([*self.命令, *self.配置, *self.前缀, *参数], capture_output=True, encoding="utf-8", timeout=35, env=环境)
         except TimeoutExpired:
             raise ValueError("后台浏览器操作超时，当前项没有确认完成") from None
         try:
@@ -233,7 +240,15 @@ class 会话:
         self.当前页面 = 表单
         self.已安装动作 = False
 
+    def 页面接口(self):
+        if self.接口页 == self.页:
+            return
+        程序 = Path(__file__).with_name("星瀚页面接口.js").read_text(encoding="utf-8-sig").strip()
+        if self.浏览器("eval", "--tab", self.页, f"(window.__星瀚页面接口 = ({程序})(), location.href !== 'about:blank')"):
+            self.接口页 = self.页
+
     def 页面(self, 动作, **参数):
+        self.页面接口()
         内容 = json.dumps({"动作": 动作, **参数}, ensure_ascii=False)
         调用 = f"window.__星瀚固定动作({内容})"
         if self.已安装动作:
@@ -251,7 +266,9 @@ class 会话:
         return 返回
 
     def 等待(self, 动作, **参数):
-        结束 = monotonic() + 30
+        加载表单 = 动作 == "选择" and 参数.get("字段") not in ("历史记账日期", "凭证日期预设", "凭证状态")
+        分析加载 = 动作 == "进度" and 参数.get("类别") == "分析"
+        结束 = monotonic() + (65 if 加载表单 or 分析加载 else 30)
         while monotonic() < 结束:
             返回 = self.页面(动作, **参数)
             if 返回 and 返回.get("完成"):
@@ -260,30 +277,38 @@ class 会话:
         字段 = 参数.get("字段")
         raise ValueError(f"网页没有确认完成「{字段 or 动作}」")
 
-    def 归档动作(self, 动作, **参数):
+    def 辅助动作(self, 类别, 动作, **参数):
+        self.页面接口()
         内容 = json.dumps(参数, ensure_ascii=False)
-        调用 = f"window.__星瀚处理归档({json.dumps(动作, ensure_ascii=False)},{内容})"
-        if self.归档程序页 == self.页:
+        函数 = f"window.__星瀚{类别}动作"
+        调用 = f"{函数}({json.dumps(动作, ensure_ascii=False)},{内容})"
+        if self.已装辅助.get(类别) == self.页:
             结果 = self.浏览器("eval", "--tab", self.页,
-                             f'typeof window.__星瀚处理归档 === "function" ? {调用} : {{未安装动作:true}}')
+                             f'typeof {函数} === "function" ? {调用} : {{未安装动作:true}}')
             if 结果 and 结果.get("未安装动作"):
-                self.归档程序页 = None
-        if self.归档程序页 != self.页:
-            程序 = Path(__file__).with_name("星瀚归档原件.js").read_text(encoding="utf-8-sig").strip()
-            结果 = self.浏览器("eval", "--tab", self.页, f"(window.__星瀚处理归档 = ({程序}), {调用})")
-            self.归档程序页 = self.页
+                self.已装辅助.pop(类别)
+        if self.已装辅助.get(类别) != self.页:
+            程序 = Path(__file__).with_name(f"星瀚{类别}.js").read_text(encoding="utf-8-sig").strip()
+            结果 = self.浏览器("eval", "--tab", self.页, f"({函数} = ({程序}), {调用})")
+            self.已装辅助[类别] = self.页
         if 结果 and 结果.get("错误"):
             raise ValueError(结果["错误"])
         return 结果
 
-    def 等待归档(self, 动作, **参数):
-        结束 = monotonic() + 25
+    def 归档动作(self, 动作, **参数):
+        return self.辅助动作("归档原件", 动作, **参数)
+
+    def 等待辅助(self, 类别, 动作, **参数):
+        结束 = monotonic() + (65 if 类别 == "发票票面" else 25)
         while monotonic() < 结束:
-            结果 = self.归档动作(动作, **参数)
+            结果 = self.辅助动作(类别, 动作, **参数)
             if 结果 and 结果.get("完成"):
                 return 结果
             sleep(0.25)
-        raise ValueError(f"金蝶归档页面未确认完成「{动作}」")
+        raise ValueError(f"金蝶{类别}页面未确认完成「{动作}」")
+
+    def 等待归档(self, 动作, **参数):
+        return self.等待辅助("归档原件", 动作, **参数)
 
     def 关闭(self):
         if self.页:
@@ -291,7 +316,8 @@ class 会话:
                 self.浏览器("close")
             finally:
                 self.页 = self.当前页面 = None
-                self.归档程序页 = None
+                self.已装辅助.clear()
+                self.接口页 = None
 
 
 def 归档地址(入口, 地址):
@@ -310,18 +336,18 @@ def 校验归档PDF(内容):
     from pypdf.errors import PyPdfError
 
     if not 内容.startswith(b"%PDF-"):
-        raise ValueError("归档回单不是 PDF 文件")
+        raise ValueError("取得的文件不是 PDF")
     try:
         文档 = PdfReader(BytesIO(内容), strict=True)
         if not 文档.pages:
-            raise ValueError("归档回单 PDF 没有可读取的页面")
+            raise ValueError("取得的 PDF 没有可读取的页面")
         for 页 in 文档.pages:
             内容流 = 页.get_contents()
             if 内容流 is not None:
                 内容流.get_data()
         return len(文档.pages)
     except (PyPdfError, ValueError, TypeError, IndexError, KeyError, OSError):
-        raise ValueError("归档回单 PDF 无法完整打开") from None
+        raise ValueError("取得的 PDF 无法完整打开") from None
 
 
 def 凭证归档目录(目录, 范围):
@@ -343,7 +369,9 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
     链接 = 浏览.等待归档("查归档链接")
     if 链接.get("无归档"):
         return {"专用结果": "金蝶提示当前凭证没有可调阅的归档", "原件清单": []}
-    浏览.页 = 浏览.浏览器("tab", "new", 归档地址(浏览.入口, 链接["归档地址"]))["page"]
+    地址 = 归档地址(浏览.入口, 链接["归档地址"])
+    浏览.关闭()
+    浏览.页 = 浏览.浏览器("tab", "new", 地址)["page"]
     条目组 = 浏览.等待归档("列回单")["条目"]
     if not 条目组:
         return {"专用结果": "该凭证的归档清单没有银行回单", "原件清单": []}
@@ -394,6 +422,70 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
     成功 = sum(bool(项.get("文件")) for 项 in 清单)
     return {"专用结果": f"通过归档取得 {成功} 份银行回单原件，{len(清单) - 成功} 项未取得",
             "原件清单": 清单}
+
+
+def 读取票面文件(浏览, 地址, 目录):
+    u = urlsplit(地址)
+    if u.scheme not in {"http", "https"} or not u.hostname or u.username or u.password or not re.match(
+            r"/rpa/free/preview/.+", u.path, re.IGNORECASE):
+        raise ValueError("金蝶未返回受支持的发票票面加载地址")
+    临时浏览 = 会话(浏览.入口, 浏览.配置[1] if 浏览.配置 else None)
+    try:
+        临时浏览.页 = 临时浏览.浏览器("tab", "new", 地址)["page"]
+        信息 = 临时浏览.等待辅助("发票票面", "下载票面", 地址=地址)
+        源 = 目录 / ("网页票面." + 信息["格式"])
+        with 源.open("xb") as f:
+            for 起点 in range(0, 信息["大小"], 256 * 1024):
+                片 = 临时浏览.辅助动作("发票票面", "读取票面文件", 起点=起点)
+                f.write(b64decode(片["内容"], validate=True))
+        if 源.stat().st_size != 信息["大小"] or not 信息["大小"]:
+            raise ValueError("票面文件为空或大小与网页返回值不一致")
+        return 源
+    finally:
+        临时浏览.关闭()
+
+
+def 保存发票票面(浏览, 任务, 输出目录, 历史):
+    票号 = 浏览.等待辅助("发票票面", "读取发票清单")["票号"]
+    if 任务.get("发票号"):
+        if 任务["发票号"] not in 票号:
+            raise ValueError("本次凭证的发票清单中没有该票号")
+        票号 = [任务["发票号"]]
+    if not 票号:
+        return {"专用结果": "该凭证无关联发票", "票面清单": []}
+    目录 = 凭证归档目录(输出目录, 任务)
+    年份, 期间 = 任务["期间"].removesuffix("期").split("年")
+    清单 = []
+    for 号码 in 票号:
+        识别 = sha256(("发票票面:" + 号码).encode()).hexdigest()
+        条目 = {"发票号": 号码, "编号": 识别}
+        try:
+            已存 = 历史.get(识别)
+            if 已存 and 已存.get("文件"):
+                文件 = Path(已存["文件"])
+                if (文件.parent.resolve() != 目录.resolve() or not 文件.is_file()
+                        or sha256(文件.read_bytes()).hexdigest() != 已存["摘要"]):
+                    raise ValueError("已登记的发票票面文件不再与清单一致")
+                清单.append({**已存, "复用": True})
+                continue
+            地址 = 浏览.等待辅助("发票票面", "打开票面", 票号=号码)["地址"]
+            try:
+                with TemporaryDirectory() as 暂存:
+                    源 = 读取票面文件(浏览, 地址, Path(暂存))
+                    if 源.suffix == ".pdf":
+                        校验归档PDF(源.read_bytes())
+                    文件 = 归档(目录, 任务["组织"], 年份, 期间, 目录.name, "发票票面", [源], 发票号=号码)
+                内容 = 文件.read_bytes()
+                条目.update(文件=str(文件.resolve()), 页数=校验归档PDF(内容),
+                          摘要=sha256(内容).hexdigest(),
+                          来源="网页票面 PDF" if 源.suffix == ".pdf" else "票面图片合成")
+            finally:
+                浏览.等待辅助("发票票面", "关闭票面")
+        except (OSError, ValueError) as e:
+            条目["失败"] = str(e)
+        清单.append(条目)
+    已取 = sum(bool(o.get("文件")) for o in 清单)
+    return {"专用结果": f"已保存 {已取} 份发票票面，{len(清单) - 已取} 份未取得", "票面清单": 清单}
 
 
 def 浏览器下载目录():
@@ -468,9 +560,11 @@ def 执行一项(浏览, 任务, 输出目录=None, 历史=None):
                     if 输出目录 is None:
                         raise ValueError("下载原件请填写本地输出目录")
                     return 下载归档回单(浏览, 任务, 输出目录, 历史 or {})
+                if 任务.get("保存票面"):
+                    if 输出目录 is None:
+                        raise ValueError("保存发票票面请填写本地输出目录")
+                    return 保存发票票面(浏览, 任务, 输出目录, 历史 or {})
                 浏览.页面("附件入口", **参数)
-                if 任务["附件"] == "回单":
-                    浏览.等待("回单命令", **参数)
                 return 浏览.等待("附件结果", **参数)
             return 浏览.页面("结果", **参数)
         浏览.页面("翻页", **参数, 页=回报["下一页"])
@@ -504,9 +598,10 @@ def main():
             r = json.loads(行)
             if r.get("文件") and r.get("摘要"):
                 已完[r["任务"]] = r
-            if r.get("原件清单"):
+            附件项 = r.get("原件清单") or r.get("票面清单")
+            if 附件项:
                 目录 = 凭证归档目录(a.输出目录, r["范围"])
-                记入附件历史(附件历史.setdefault(目录, {}), r["原件清单"])
+                记入附件历史(附件历史.setdefault(目录, {}), 附件项)
     浏览 = 会话(a.入口, a.配置)
     失败 = False
     try:
@@ -519,14 +614,15 @@ def main():
                     print(json.dumps({**成果, "复用": True}, ensure_ascii=False), flush=True)
                     continue
             try:
-                目录 = 凭证归档目录(a.输出目录, 任务) if 任务.get("下载原件") else None
+                目录 = 凭证归档目录(a.输出目录, 任务) if 任务.get("下载原件") or 任务.get("保存票面") else None
                 数据 = 执行一项(浏览, 任务, a.输出目录, 附件历史.get(目录))
                 if 数据.get("专用结果"):
                     记录 = {"任务": 序号, "功能": 任务["功能"], "结果": 数据["专用结果"]}
-                    if "原件清单" in 数据:
-                        清单 = 记录["原件清单"] = 数据["原件清单"]
-                        记入附件历史(附件历史.setdefault(目录, {}), 清单)
-                        失败 |= any(项.get("失败") for 项 in 清单)
+                    for 键 in ("原件清单", "票面清单"):
+                        if 键 in 数据:
+                            清单 = 记录[键] = 数据[键]
+                            记入附件历史(附件历史.setdefault(目录, {}), 清单)
+                            失败 |= any(项.get("失败") for 项 in 清单)
                 else:
                     内容 = 数据.get("文件内容") or 生成工作簿(任务["功能"], 数据)
                     范围 = 任务.get("期间") or "_".join(任务.get(k, "") for k in ("开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止")).strip("_")

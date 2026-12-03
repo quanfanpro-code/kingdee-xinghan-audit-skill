@@ -125,7 +125,7 @@
         for (let 当前 = e, i = 0; 当前 && i < 5; 当前 = 当前.parentElement, i++) {
             const 命令 = props(当前)?.onClick;
             if (typeof 命令 !== "function") continue;
-            命令({target: e, currentTarget: 当前, nativeEvent: {target: e}, preventDefault() {}, stopPropagation() {}});
+            命令({type: "click", target: e, currentTarget: 当前, nativeEvent: {target: e}, preventDefault() {}, stopPropagation() {}});
             return true;
         }
         return false;
@@ -142,19 +142,31 @@
         return true;
     }
 
+    function 列表筛选命令() {
+        const 是状态 = 字段 === "凭证状态";
+        const c = 读取(是状态 ? ["状态"] : ["记账日期", "日期"]);
+        const 节点 = c.节点?.querySelector(是状态 ? ".kd-cq-select" : "i");
+        const p = window.__星瀚页面接口?.组件(节点, p => Array.isArray(p.options) && Array.isArray(p.value) &&
+            typeof p.onChange === "function" && p.options.some(x => 是状态 ? x.label === "已作废" : x.label === "上一期" && x.compare));
+        if (!p) return 失败("未找到金蝶日期或状态的筛选接口");
+        if (是状态) {
+            const 状态 = ["暂存", "已提交", "已审核", "已作废"];
+            const 选项 = 状态.map(名 => p.options.filter(x => x.label === 名));
+            if (选项.some(o => o.length !== 1)) return 失败("凭证状态选项无法唯一对应");
+            p.onChange(选项.map(o => o[0].value));
+        } else if (字段 === "历史记账日期") {
+            p.onChange(值.split(","));
+        } else {
+            const 选项 = p.options.filter(x => x.label === 值 && x.compare);
+            if (选项.length !== 1) return 失败("凭证日期预设无法唯一对应");
+            p.onChange([选项[0].compare]);
+        }
+        return 成功({});
+    }
+
     function 打开选择() {
         if (["凭证日期预设", "凭证状态", "历史记账日期"].includes(字段)) {
-            window.__星瀚预设发送 = false;
-            const c = 读取(字段 !== "凭证状态" ? ["记账日期", "日期"] : ["状态"]);
-            if (!c.节点) return 失败("记账日期或状态字段尚未出现");
-            if (字段 === "历史记账日期") {
-                window.__星瀚日期已提交 = false;
-                if ([...document.querySelectorAll(".kd-cq-date-range-picker-container")].some(可见)) return 成功({});
-            }
-            const n = 字段 !== "凭证状态"
-                ? 单词节点(c.节点, [c.当前])[0] : c.节点?.querySelector(".kd-cq-select");
-            if (!n || !按动作(n)) return 失败("未定位到唯一凭证筛选动作");
-            return 成功({});
+            return 列表筛选命令();
         }
         if (字段 === "维度") {
             const 单元格 = [...根.querySelectorAll('td[data-code="fieldname"]')].filter(可见);
@@ -178,39 +190,12 @@
         return 所见?.length === 2 ? 所见.join(",") : "";
     }
 
-    function 选择历史日期() {
-        if (显示历史日期() === 值) return 成功({});
-        if (window.__星瀚日期已提交) return null;
-        const m = [...document.querySelectorAll(".kd-cq-date-range-picker-container")].filter(可见);
-        if (m.length !== 1) {
-            const 自定义 = 单词节点(document, ["自定义"]);
-            if (自定义.length === 1) 按动作(自定义[0]);
-            return null;
-        }
-        const 动作 = new Set();
-        for (let f = fiber(m[0]), i = 0; f && i < 12; f = f.return, i++) {
-            if (typeof f.memoizedProps?.showCalendarCallBack === "function") 动作.add(f.memoizedProps.showCalendarCallBack);
-        }
-        if (动作.size !== 1) return 失败("找不到站点唯一的自定义日期提交动作");
-        const submit = 动作.values().next().value;
-        submit(true);
-        submit(false, 值);
-        window.__星瀚日期已提交 = true;
-        return null;
-    }
-
     function 选择() {
-        if (字段 === "历史记账日期") return 选择历史日期();
+        if (字段 === "历史记账日期") return 显示历史日期() === 值 ? 成功({}) : null;
         if (字段 === "凭证日期预设" || 字段 === "凭证状态") {
             const c = 读取(字段 === "凭证日期预设" ? ["记账日期", "日期"] : ["状态"]).当前;
             if ((字段 === "凭证日期预设" && c === 值) ||
                 (字段 === "凭证状态" && ["暂存", "已提交", "已审核", "已作废"].every(x => c.includes(x)))) return 成功({});
-            const n = 单词节点(document, [字段 === "凭证状态" ? "全选" : 值]);
-            if (n.length > 1) return 失败("凭证筛选选项不唯一");
-            if (n.length && !window.__星瀚预设发送) {
-                if (!按动作(n[0])) return 失败("未找到凭证筛选选项的命令");
-                window.__星瀚预设发送 = true;
-            }
             return null;
         }
         if (字段 === "维度" && !window.__星瀚选择) {
@@ -238,28 +223,26 @@
         if (!rows.length) {
             const 搜索框 = [...弹窗.querySelectorAll("input")].filter(e => 可见(e) &&
                 (e.placeholder === "搜索编码/名称" || e.placeholder === "搜索组织编码/名称"));
-            const 查询框 = 搜索框.find(e => e.placeholder === "搜索编码/名称") || 搜索框[0];
-            const p = props(查询框);
-            if (state && 查询框 && typeof p?.onChange === "function" && typeof p.onKeyDown === "function") {
-                if (!state.搜索已输入) {
-                    p.onChange({target: {value: 值}});
-                    state.搜索已输入 = true;
-                    return null;
-                }
-                if (!state.搜索已发起 && 查询框.value === 值) {
-                    p.onKeyDown({key: "Enter", code: "Enter", keyCode: 13, which: 13, target: 查询框,
-                        preventDefault() {}, stopPropagation() {}});
+            if (state && !state.搜索已发起) {
+                for (const 查询框 of 搜索框) {
+                    const 起点 = performance.now();
+                    if (!window.__星瀚页面接口?.快速查询(查询框, 值)) continue;
                     state.搜索已发起 = true;
+                    state.搜索起点 = 起点;
                     return null;
                 }
             }
-            if (弹窗.innerText.includes("暂无数据")) return 失败("此组织的「" + 字段 + "」清单没有可选记录");
+            if (state?.搜索已发起 && 弹窗.innerText.includes("暂无数据") &&
+                performance.getEntriesByType("resource").some(r => r.startTime >= state.搜索起点 &&
+                    r.responseEnd > 0 && /^(commonSearch|search)$/.test(new URL(r.name).searchParams.get("ac")))) {
+                return 失败("此组织的「" + 字段 + "」清单没有可选记录");
+            }
             return null;
         }
         const box = rows[0].querySelector('input[type="checkbox"],input[type="radio"]');
         if (!box) return 失败("选择列表没有可回读的选中状态");
         if (!box.checked) {
-            box.click();
+            if (!window.__星瀚页面接口?.勾选行(rows[0], box)) return 失败("基础资料清单未提供可核对的行选择接口");
             return null;
         }
         const 确定 = 单词节点(弹窗, ["确定"]);
@@ -366,8 +349,8 @@
         st.恢复 = () => { if (window.fetch === hook) window.fetch = previous; };
         window.fetch = hook;
         if (列表) {
-            const b = 单词节点(根, ["刷新"]);
-            if (b.length !== 1 || !按动作(b[0])) return 失败("列表刷新动作未唯一定位");
+            const b = [...根.querySelectorAll(".kd-cq-toolbar-item[data-btn-key]")].filter(e => 可见(e) && 文字(e) === "刷新");
+            if (b.length !== 1 || !按动作(b[0])) return 失败("列表刷新接口未唯一定位");
         } else {
             const methods = new Set();
             for (const n of 单词节点(根, ["查询"])) {
@@ -426,29 +409,39 @@
         const doc = frame?.contentDocument;
         if (!doc?.querySelector(".sa-exhibition-table [ktableuimark]")) return null;
         const vis = e => e.getClientRects().length && frame.contentWindow.getComputedStyle(e).visibility === "visible";
+        const jq = frame.contentWindow.jQuery || frame.contentWindow.$;
+        if (typeof jq !== "function" || typeof jq._data !== "function") return 失败("轻分析没有可调用的导出控件接口");
         if (步骤 === "轻分析菜单") {
             const labels = [...doc.querySelectorAll("div,span,button,a")].filter(e => vis(e) &&
                 (e.title === "导出/打印" || (e.children.length === 0 && 文字(e) === "导出/打印")));
             const group = [...new Set(labels.map(e => e.closest(".sa-ctrl-tbbtn")).filter(Boolean))];
-            const jq = frame.contentWindow.jQuery || frame.contentWindow.$;
-            if (group.length !== 1 || typeof jq !== "function") return 失败("找不到轻分析自身的导出菜单");
-            jq(group[0]).trigger(jq.Event("mousedown", {button: 0, which: 1}));
+            if (group.length !== 1) return 失败("找不到轻分析自身的导出菜单");
+            const item = group[0];
+            const action = jq._data(item, "events")?.mousedown;
+            if (action?.length !== 1) return 失败("轻分析的导出菜单命令未唯一定位");
+            action[0].handler.call(item, {target: item});
             return 成功({});
         }
         if (步骤 === "轻分析格式") {
             const items = [...doc.querySelectorAll(".sa-ctrl-menu-item")].filter(e => vis(e) && /^EXCEL[\s.]*$/i.test(文字(e)));
             if (items.length !== 1) return null;
-            items[0].click();
+            const model = jq(items[0]).data("model");
+            if (typeof model?.fireListener !== "function" || !model.isEnabled()) return 失败("轻分析未提供可调用的 Excel 导出命令");
+            model.fireListener();
+            const 工具 = items[0].ownerDocument.querySelector('.sa-ctrl-tbbtn[title="导出/打印"]');
+            if (工具) jq(工具).data("menu")?.hide?.();
             return 成功({});
         }
         if (!doc.body.innerText.includes("导出为Excel")) return null;
         const items = [...doc.querySelectorAll(".sa-ctrl-button")].filter(e => vis(e) && 文字(e) === "确定");
         if (items.length !== 1) return null;
-        items[0].click();
+        const action = jq._data(items[0], "events")?.click;
+        if (action?.length !== 1) return 失败("轻分析导出确认命令未唯一定位");
+        action[0].handler.call(items[0]);
         return 成功({});
     }
 
-    function 翻页() {
+    async function 翻页() {
         const s = window.__星瀚取数;
         s.请求页 = 页;
         if (列表) {
@@ -456,9 +449,21 @@
             if (!p || 页 < 1 || 页 > Math.ceil(p.total / p.pageSize)) return 失败("列表页超出本次查询范围");
             p.onChange(页, p.pageSize);
         } else {
-            const bodies = [...document.querySelectorAll(".kd-table-body")].filter(e => 可见(e) && e.scrollHeight > e.clientHeight);
+            const bodies = [...document.querySelectorAll(".kd-table-body")].filter(可见);
             const grid = bodies.find(e => [...e.closest(".kd-table").querySelectorAll("th[data-code]")].some(h => h.dataset.code in (s.列 || {})));
             if (!grid) return 失败("当前结果的分批读取区未找到");
+            const 读页 = window.__星瀚页面接口?.报表分页接口(grid);
+            if (读页) {
+                try {
+                    const 返回 = await 读页(页, Math.min(200, s.应有 - 页));
+                    整理响应(返回, s, "getVirtualData");
+                } catch (e) {
+                    // 同区间由金蝶自身请求时，等本次响应，避免重复发送。
+                    if (!String(e?.message || "").startsWith("dispose action")) return 失败("星瀚报表分批接口未返回结果");
+                }
+                return 成功({});
+            }
+            if (grid.scrollHeight <= grid.clientHeight) return 失败("当前报表没有可用的分批接口或滚动加载区");
             grid.scrollTop = Math.min(grid.scrollHeight - grid.clientHeight, Math.ceil(grid.scrollHeight * 页 / s.应有));
             grid.dispatchEvent(new Event("scroll", {bubbles: true}));
         }
@@ -483,7 +488,7 @@
                 const 期间 = String(r[keys.period_name] || "").replace("第", "").replace(/年0+/, "年");
                 if (r[keys.org_name] === 任务.组织 && r[keys.booktype_name] === 任务.账簿 && 期间 === 任务.期间 &&
                     r[keys.vouchertype_name] === 任务.凭证类型 && String(r[keys.billno]) === 任务.凭证号) {
-                    hit.push({p, i, id: r[keys.gl_voucher_id]});
+                    hit.push({p, i, id: r[keys.gl_voucher_id], 行键: r[keys.rk]});
                 }
             }
         }
@@ -504,6 +509,10 @@
             const body = [...document.querySelectorAll(".kd-table-body")].filter(可见)
                 .find(e => e.querySelector('td[data-code="billno"]'));
             if (!body) return null;
+            const 接口 = window.__星瀚页面接口;
+            const 框 = body.querySelector('input[type="checkbox"]');
+            const 已选 = 接口.选中行键(框, hit.行键);
+            if (已选 !== null) return 已选 ? 成功({}) : null;
             body.scrollTop = Math.min(body.scrollHeight - body.clientHeight,
                 Math.floor(body.scrollHeight * hit.i / s.分段.get(hit.p).length));
             body.dispatchEvent(new Event("scroll", {bubbles: true}));
@@ -514,23 +523,24 @@
         const box = row.querySelector('input[type="checkbox"]');
         if (!box) return 失败("目标凭证没有可读的选择标记");
         if (!box.checked) {
-            box.click();
+            if (!window.__星瀚页面接口?.勾选行(row, box)) return 失败("当前凭证未提供可核对的行选择接口");
             return null;
         }
         return 成功({});
     }
 
-    function 附件入口(回单确认 = false) {
-        if (回单确认) {
-            const menu = [...document.querySelectorAll(".kd-cq-toolbaritem-dropdown li")].filter(e => 可见(e) && 文字(e) === "查看回单");
-            if (menu.length !== 1) return null;
-            return 按动作(menu[0]) ? 成功({}) : 失败("未找到站点的回单查看命令");
+    function 附件入口() {
+        const group = [...document.querySelectorAll('[data-btn-key="viewinvoice"]')].filter(e => 可见(e) && 文字(e) === "查看发票");
+        const 接口 = window.__星瀚页面接口;
+        const 工具 = group.length === 1 && 接口.工具栏(group[0]);
+        if (!工具) return 失败("当前凭证的附件命令未唯一定位");
+        if (任务.附件 === "发票") 工具.onClick();
+        else {
+            const 是回单 = 任务.附件 === "回单";
+            if (!接口.工具栏子项(工具, 是回单 ? "showelecreceipt" : "imagereview", 是回单 ? "查看回单" : "查看影像")) {
+                return 失败("未找到金蝶当前凭证的附件查看命令");
+            }
         }
-        const 名称 = 任务.附件 === "影像" ? "查看影像" : "查看发票";
-        const group = [...document.querySelectorAll(".kd-cq-toolbar-item")].filter(e => 可见(e) && 文字(e) === 名称);
-        if (group.length !== 1) return 失败("当前凭证的附件入口未唯一定位");
-        const node = 任务.附件 === "回单" ? group[0].querySelector(".kd-cq-toolbar-group-down") : group[0];
-        if (!node || !按动作(node)) return 失败("附件入口没有可用的查看动作");
         return 成功({});
     }
 
@@ -594,7 +604,6 @@
         case "附件定位": return 附件定位();
         case "附件选中": return 附件选中();
         case "附件入口": return 附件入口();
-        case "回单命令": return 附件入口(true);
         case "附件结果": {
             const state = window.__星瀚取数?.附件;
             return state?.结果 ? 成功({专用结果: state.结果}) : null;

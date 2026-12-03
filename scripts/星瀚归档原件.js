@@ -10,15 +10,6 @@
         const u = new URL(地址, location.href);
         return u.origin === location.origin && u.pathname === 路径 && !u.username && !u.password ? u : null;
     };
-    function 操作(e) {
-        const k = Object.keys(e).find(key => /^__react(?:Props|EventHandlers)/.test(key));
-        const cb = e[k]?.onClick;
-        if (typeof cb === "function") {
-            cb({target: e, currentTarget: e, nativeEvent: {target: e}, stopPropagation() {}, preventDefault() {}});
-        } else {
-            e.click();
-        }
-    }
     function 核对响应(处理) {
         const 原请求 = window.fetch;
         window.fetch = async function (...args) {
@@ -110,12 +101,15 @@
     if (动作 === "查归档链接") {
         if (!是列表) return 错误("归档动作必须从已选定的凭证列表进入");
         if (!window.__星瀚归档链接) {
-            const 组 = 查找(".kd-cq-toolbar-group", "查看发票");
-            const 下拉 = 组.length === 1 && 组[0].querySelector(".kd-cq-toolbar-group-down");
-            if (!下拉) return 错误("当前凭证列表未显示归档入口所在的菜单");
+            const 组 = 查找('[data-btn-key="viewinvoice"]', "查看发票");
+            const 接口 = window.__星瀚页面接口;
+            const 工具 = 组.length === 1 && 接口.工具栏(组[0]);
+            if (!工具) return 错误("当前凭证列表未提供归档查询的工具栏接口");
             window.__星瀚归档链接 = {地址: new Set()};
             拦取归档链接(window.__星瀚归档链接);
-            操作(下拉);
+            if (!接口.工具栏子项(工具, "traceimageview", "查看归档影像")) {
+                return 错误("当前凭证列表未提供金蝶归档查询命令");
+            }
             return null;
         }
         const 状态 = window.__星瀚归档链接;
@@ -123,11 +117,6 @@
         if (状态.无归档) return 完成({无归档: true});
         if (状态.地址.size > 1) return 错误("本次凭证返回多个归档地址，需先确认归属");
         if (状态.地址.size === 1) return 完成({归档地址: [...状态.地址][0]});
-        if (状态.已发起) return null;
-        const 菜单 = 查找(".kd-cq-toolbaritem-dropdown li,.kd-cq-dropdown-menu-item", "查看归档影像");
-        if (菜单.length !== 1) return null;
-        状态.已发起 = true;
-        操作(菜单[0]);
         return null;
     }
 
@@ -139,9 +128,11 @@
         if (!window.__星瀚归档原件) {
             const 刷新 = 查找(".kd-cq-toolbar-item", "刷新");
             if (刷新.length !== 1) return null;
+            const 工具 = window.__星瀚页面接口.工具栏(刷新[0]);
+            if (!工具) return 错误("归档页未提供可调用的刷新命令");
             window.__星瀚归档原件 = {};
             准备档案(window.__星瀚归档原件);
-            操作(刷新[0]);
+            工具.onClick();
             return null;
         }
         const 树 = window.__星瀚归档原件.树;
@@ -164,16 +155,21 @@
         const 节点 = 查找(".kd-cq-tree-treenode-text", 条目.名称);
         if (节点.length > 1) return 错误("归档中存在无法区分的同名回单");
         if (节点.length === 1) {
+            const 接口 = window.__星瀚页面接口;
+            const 项 = 接口.组件(节点[0], p => p.nodeid != null && typeof p.onExpand === "function" && typeof p.onClick === "function");
+            if (!项) return 错误("归档页未提供可调用的回单条目接口");
             状态.当前 = 条目.编号;
             状态.文件 = null;
             状态.原件 = null;
-            操作(节点[0]);
+            项.onClick();
         } else if (状态.已展开 !== 条目.分组) {
             const 分组 = 查找(".kd-cq-tree-treenode-text", 条目.分组);
             const 箭头 = 分组.length === 1 && 分组[0].closest("li").querySelector(".kd-cq-tree-treenode-arrow");
             if (!箭头) return null;
+            const p = window.__星瀚页面接口.属性节点(箭头);
+            if (typeof p?.onClick !== "function") return 错误("归档页未提供可调用的分组展开接口");
             状态.已展开 = 条目.分组;
-            操作(箭头);
+            p.onClick();
         }
         return null;
     }

@@ -49,6 +49,14 @@ class 总账取数测试(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "下载原件"):
             校验任务({**任务, "附件": "影像", "下载原件": True})
 
+    def test_保存票面保留发票号前导零(self):
+        任务 = {"功能": "凭证", "组织": "样本公司", "账簿": "主账簿", "期间": "2026年7期",
+              "凭证类型": "记字", "凭证号": "00123", "附件": "发票", "保存票面": True, "发票号": "00012345"}
+        self.assertEqual(校验任务(任务)["发票号"], "00012345")
+        for 更改 in ({"保存票面": False}, {"附件": "回单"}, {"发票号": 12345}):
+            with self.subTest(更改=更改), self.assertRaises(ValueError):
+                校验任务({**任务, **更改})
+
     def test_归档入口须与本次网站和凭证对应(self):
         from 星瀚查账 import 归档地址
         入口 = "https://example.invalid/ierp/"

@@ -1,18 +1,26 @@
 ---
 name: xinghan-audit
-description: "用户需要在金蝶 AI 星瀚财务共享系统查凭证、核对科目余额表、明细分类账或现金流量表、下载凭证附件时使用。适用于 Windows 上通过 OpenCLI 操作已登录的 Edge，只读查询和归档。"
+description: "用户需要在金蝶 AI 星瀚财务共享系统查凭证、核对科目余额表、明细分类账或现金流量表、下载凭证附件时使用。助手在 Windows 自动准备 OpenCLI，连接 Edge 或 Chrome，确认可操作后只读查询和归档。"
 ---
 
 # 金蝶星瀚审计查账取数
 
 先明确用户要查的组织、账簿、期间、凭证范围和所需成果。复核一项功能时，可在用户授权的审计账号里沿用当前组织做最小抽样，并注明抽样范围。生产任务按指定条件执行。金蝶里的查询、下载与本地生成文件均可进行；制单、修改、提交、审批和删除均超出本技能范围。
 
-## 连接后台 Edge
+## 助手先准备 OpenCLI 和浏览器
 
-1. 使用用户提供的门户地址，执行 `opencli doctor`，确认守护进程和浏览器扩展均已连接。在技能专用会话打开门户，使用 `opencli browser --session xinghan --window background open "<门户地址>"`。后续操作绑定此次返回的页面，通过 `opencli browser --session xinghan tab list` 复核标签页。不要操作用户的其他窗口。
-2. 看到工作台和「财务共享」卡片即可继续。会话过期由用户在门户登录并完成验证码，再恢复后台操作。不要在聊天、脚本、命令、日志中收集密码、Cookie 或下载票据。
-3. 点「财务共享」进入金蝶首页。有些门户会另开标签页。识别刚打开的业务页面，确认首页九宫格存在，再操作。出现空白页、过期标签编号或扩展掉线时，重新确认本会话页面和登录状态，再恢复原组织、期间与凭证。
-4. 使用 OpenCLI 的 `browser eval` 在后台操作页面。只定位当前活动页签或最上层弹窗内可见的控件。同名按钮、菜单项、隐藏模板可同时存在；结合容器和实际命中位置核对。每次查询或开窗后等目标表头、筛选摘要或弹窗标题出现。需要真实鼠标的界面交由用户操作。
+接到线上查账任务时自行执行本节。用户指定 Edge 或 Chrome 就用指定的浏览器；未指定时优先用已连接且已登录财务门户的工作配置。已有一种可用就直接复用。仅合并本地附件时直接进入「本地合并工具」。
+
+1. **找到实际程序。** 在 Windows 用 `Get-Command opencli.cmd,opencli.exe -All -ErrorAction SilentlyContinue` 定位入口并用其完整路径运行 `--version`。用系统注册的应用路径或常见安装目录定位 `msedge.exe` 或 `chrome.exe`，同时检查当前用户安装目录。先运行 `opencli doctor`；已连通直接进入第 4 步。
+2. **只补缺少的部分。** OpenCLI 已装但入口失效时，用已装 OpenCLIApp 的「系统」页修复并重新定位。确实缺失时，由助手从[官方 Windows 下载页](https://opencli.info/download/)获取适配本机的桌面安装包，按发布页核对安装文件、运行安装并启动一次，在「系统」页安装或修复本机命令，然后实测版本。如果使用现有 Node.js 环境，可按[上游安装说明](https://github.com/jackwener/OpenCLI#quick-start)核对最低版本及包名 `@jackwener/opencli`，遵守宿主的安装位置规则。缺指定浏览器时，使用 Windows 软件包管理器精确查验 `Microsoft.Edge` 或 `Google.Chrome` 的来源并安装相应程序。遇到系统提权或组织策略限制时，说明具体阻碍，保留已完成的准备工作。
+3. **恢复未连接的浏览器。** 先查选定浏览器的进程。尚未运行时用找到的可执行文件启动原工作配置；在 PowerShell 可用 `Start-Process -FilePath $browserExe -ArgumentList '--start-minimized','about:blank' -WindowStyle Hidden`，其中变量是上一步核实的完整路径。已运行则保留现有窗口。等扩展启动并重新运行诊断。仍离线时检查该配置里的 OpenCLI 扩展是否启用；缺失则在同一配置打开[官方扩展页面](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)并发起添加，Edge 可按[微软安装说明](https://support.microsoft.com/zh-cn/edge/add-turn-off-or-remove-extensions-in-microsoft-edge)使用 Chrome 应用商店。浏览器要求本人确认权限时，把对应窗口和按钮指出来；确认后助手接着复检。仅本机后台服务异常且没有其他活动任务依赖它时，才执行 `opencli daemon restart` 并复检。
+4. **验收连接，再访问门户。** 对当前版本的 `opencli doctor` 读取 `data.daemonRunning`、`data.extensionConnected`、`data.connectivity.ok`，三项均应为真。命令退出成功或外层 `ok` 为真不足以证明扩展在线。多配置时先 `opencli profile list`，用 `--profile` 在本次命令中明确指定目标配置，不改全局默认。为本次任务取唯一会话名，用 `opencli browser --session <会话名> --window background tab new` 建专用空白标签，取返回的 `data.page`，用同会话的 `browser eval --tab <页面编号>` 实读浏览器身份。Edge 可核对 `navigator.userAgent.includes("Edg/")`；Chrome 可核对浏览器品牌信息中的 `Google Chrome`。空白页没有品牌信息时，在获准访问的普通网页复核。身份不符时重新选择配置；确认连接成功后，在同一会话打开用户提供的门户。仅汇报就绪或需要人处理的那一步，不把诊断输出交给用户解读。
+
+## 进入财务共享
+
+1. 在已确认的工作配置运行 `opencli browser --session <会话名> --window background open "<门户地址>"`，核对工作台和「财务共享」卡片。多配置时沿用已选的 `--profile`。会话过期由用户在门户登录并完成验证码，再恢复后台操作。不要在聊天、脚本、命令、日志中收集密码、Cookie 或下载票据。
+2. 点「财务共享」进入金蝶首页。有些门户会另开标签页。识别刚打开的业务页面，确认首页九宫格存在，再操作。出现空白页、过期标签编号或扩展掉线时，重新确认本会话页面和登录状态，再恢复原组织、期间与凭证。
+3. 使用 OpenCLI 的 `browser eval` 在后台操作页面。只定位当前活动页签或最上层弹窗内可见的控件。同名按钮、菜单项、隐藏模板可同时存在；结合容器和实际命中位置核对。每次查询或开窗后等目标表头、筛选摘要或弹窗标题出现。任务结束用 `opencli browser --session <会话名> close` 释放本次专用会话。
 
 ## 从首页进入总账
 

@@ -126,6 +126,7 @@
 
 ### 2026 年 12 月 3 日
 
+- 🛡️ **23:23｜独立复核、凭证影像自动下载与历史日期设置。** 补齐凭证影像原件自动下载（支持扫描图片与超 20 MB 原生 PDF 分段取回、按真实字节校验、按需生成合并阅读件与文件名加账簿名），以及日报表起止日与账龄分析表截止日自动设置。同步修复了脚本超长触发 Windows 命令行上限、非首屏多行分录凭证选中超时、影像下载拦截冲突、报账发票视图超时及轻分析半成品写入重试等问题，并通过 54 项本地测试与连续多张凭证真机续跑复用验收。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/9efc9928b384f396efc29d1d60825dc5c846579d)
 - ⚙️ **21:53｜查账接口和发票自动保存。** 日期和状态筛选、凭证定位、账表分批、轻分析导出和回单归档改用已验证的网页接口或页面命令。发票从查关联票号到保存票面由固定脚本完成。任务结束时关闭自开的浏览器标签，网页接口不可用时才保留必要的后台滚动。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/fbb919ea61decf7cbc8f861d4ea8d1d0e190f5e0)
 - 🧾 **21:05｜把能看到的发票票面保存下来。** 新增按凭证和票号归档的方式。已有 PDF 原样保存，已有票面图片按顺序合成 PDF，文件名和清单注明票面来源。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/e6051d12ad11bcb6421d11b4361c624cedf5c27b)
 - 🏦 **20:42｜自动取归档银行回单。** 按凭证逐张查询并保存回单原件，校验能打开后写入清单。续做时可核对并复用已有文件。 [查看这次变更](https://github.com/quanfanpro-code/kingdee-xinghan-audit-skill/commit/1b6a7eabfea8479cd7f56f82784efa54a6bf4073)

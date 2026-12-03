@@ -58,6 +58,16 @@ class 凭证附件测试(unittest.TestCase):
         self.assertEqual(一.read_bytes(), 内容)
         self.assertTrue(self.保存("3").name.endswith("_附件03.jpg"))
 
+    def test_票面图片按顺序生成独立的发票票面(self):
+        with self.assertRaisesRegex(ValueError, "票号"):
+            self.保存("发票票面", self.原图)
+        票面 = self.保存("发票票面", self.原图, 发票号="001234")
+        self.assertTrue(票面.name.endswith("_记字00037号_发票票面_001234.pdf"))
+        页 = PdfReader(票面).pages
+        self.assertEqual([round(float(p.mediabox.width), 1) for p in 页], [14.4, 28.8])
+        副本 = self.保存("发票票面", [票面], 发票号="001235")
+        self.assertEqual(副本.read_bytes(), 票面.read_bytes())
+
     def test_字段缺失或顺序不明不归档(self):
         for 参数 in [{"公司": ""}, {"年份": "26"}, {"期间": "0"},
                      {"凭证字号": " "}, {"项目": "0"}, {"项目": "发票"}, {"来源": self.原图}]:

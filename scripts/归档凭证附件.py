@@ -1,4 +1,4 @@
-﻿"""把已核对的凭证原件和合并阅读件按凭证身份归档。"""
+﻿"""把已核对的凭证原件、发票票面和合并阅读件按凭证身份归档。"""
 import argparse
 from pathlib import Path
 import re
@@ -20,7 +20,7 @@ def 两位正数(值, 字段):
     return f"{int(值):02d}"
 
 
-def 归档(目录, 公司, 年份, 期间, 凭证字号, 项目, 来源, 账簿=None):
+def 归档(目录, 公司, 年份, 期间, 凭证字号, 项目, 来源, 账簿=None, 发票号=None):
     if not re.fullmatch(r"[0-9]{4}", 年份) or 年份 == "0000":
         raise ValueError("请提供凭证所属的四位会计年份")
     字段 = [文件名字段(公司), 年份 + "年", "第" + 两位正数(期间, "会计期间") + "期",
@@ -29,10 +29,16 @@ def 归档(目录, 公司, 年份, 期间, 凭证字号, 项目, 来源, 账簿=
         字段.append(文件名字段(账簿))
     前缀 = "_".join(字段)
     来源 = [Path(文件) for 文件 in 来源]
-    if 项目 == "合并":
+    if 项目 in ("合并", "发票票面"):
         from merge_attachments import merge_to_pdf
 
-        目标 = Path(目录) / (前缀 + "_合并阅读件.pdf")
+        if 项目 == "发票票面":
+            if not 发票号 or not 发票号.strip():
+                raise ValueError("保存发票票面须填写已核对的票号")
+            后缀 = "_发票票面_" + 文件名字段(发票号)
+        else:
+            后缀 = "_合并阅读件"
+        目标 = Path(目录) / (前缀 + 后缀 + ".pdf")
         merge_to_pdf(来源, 目标)
         return 目标
 
@@ -60,9 +66,10 @@ if __name__ == "__main__":
     解析 = argparse.ArgumentParser(description=__doc__)
     for 名称 in ("目录", "公司", "年份", "期间", "凭证字号"):
         解析.add_argument(名称)
-    解析.add_argument("项目", help="原件填清单序号，生成阅读件填“合并”")
+    解析.add_argument("项目", help="原件填清单序号，生成阅读件填“合并”，保存票面填“发票票面”")
     解析.add_argument("来源", nargs="+", help="已核对的下载副本，合并时按清单顺序传入")
     解析.add_argument("--账簿", help="多账簿同号时填写经核对的账簿全称")
+    解析.add_argument("--发票号", help="保存发票票面时填写已核对的完整票号")
     try:
         print(归档(**vars(解析.parse_args())))
     except (OSError, ValueError) as 错误:

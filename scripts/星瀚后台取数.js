@@ -1,4 +1,4 @@
-﻿function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
+function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
     const 可见 = e => Boolean(e?.getClientRects().length && getComputedStyle(e).visibility === "visible");
     const 文字 = e => (e?.innerText || "").trim();
     const 标签 = e => 文字(e).replace(/[\s*：:]+/g, "");
@@ -15,6 +15,14 @@
     const 层 = [...document.querySelectorAll(".kd-cq-modal")].filter(e => 可见(e) && e.querySelector(".kd-cq-reportpanel")).at(-1);
     const 根 = 层 || document;
     const 列表 = 类别 === "列表" || 类别 === "树形列表";
+    const 全部状态 = ["暂存", "已提交", "已审核", "已作废"];
+    const 状态码 = {暂存: "A", 已提交: "B", 已审核: "C", 已作废: "D"};
+    const 目标状态 = Array.isArray(任务.状态) ? 任务.状态 :
+        (任务.状态 && 任务.状态 !== "全部" ? [任务.状态] : 全部状态);
+    const 状态回显一致 = 文本 => {
+        const 当前 = 全部状态.filter(名 => 文本.includes(名));
+        return 当前.length === 目标状态.length && 当前.every(名 => 目标状态.includes(名));
+    };
     const 控件 = () => [...根.querySelectorAll(列表 ? ".kd-cq-querypanel-compact-item" : ".kd-cq-field")].filter(可见);
     const 控件名 = e => {
         if (列表) return 标签(e.querySelector(".kd-cq-querypanel-compact-item-text"));
@@ -70,7 +78,7 @@
                 if (!["本期", "上一期"].includes(任务.日期预设)) return 失败("凭证请填写本期或上一期预设，或者指定记账起日与止日");
                 范围.push(["凭证日期预设", 任务.日期预设]);
             }
-            范围.push(["凭证状态", "全部"]);
+            范围.push(["凭证状态", 目标状态.join(",")]);
         } else if (标识 === "gl_cashflowlist") {
             if (任务.起日 && 任务.止日) 范围.push(["历史记账日期", 任务.起日 + "," + 任务.止日]);
             else if (任务.日期预设) 范围.push(["凭证日期预设", 任务.日期预设]);
@@ -102,7 +110,7 @@
             }
             if (键 === "凭证日期预设" || 键 === "凭证状态") {
                 const s = 读取(键 === "凭证日期预设" ? ["记账日期", "日期"] : ["状态"]).当前;
-                const 正确 = 键 === "凭证状态" ? ["暂存", "已提交", "已审核", "已作废"].every(x => s.includes(x)) : s === 值;
+                const 正确 = 键 === "凭证状态" ? 状态回显一致(s) : s === 值;
                 if (!正确) 待设置.push({字段: 键, 值});
                 continue;
             }
@@ -155,8 +163,7 @@
             typeof p.onChange === "function" && p.options.some(x => 是状态 ? x.label === "已作废" : x.label === "上一期" && x.compare));
         if (!p) return 失败("未找到金蝶日期或状态的筛选接口");
         if (是状态) {
-            const 状态 = ["暂存", "已提交", "已审核", "已作废"];
-            const 选项 = 状态.map(名 => p.options.filter(x => x.label === 名));
+            const 选项 = 目标状态.map(名 => p.options.filter(x => x.label === 名));
             if (选项.some(o => o.length !== 1)) return 失败("凭证状态选项无法唯一对应");
             p.onChange(选项.map(o => o[0].value));
         } else if (字段 === "历史记账日期") {
@@ -228,9 +235,7 @@
         if (字段 === "历史记账日期") return 显示历史日期() === 值 ? 成功({}) : null;
         if (字段 === "凭证日期预设" || 字段 === "凭证状态") {
             const c = 读取(字段 === "凭证日期预设" ? ["记账日期", "日期"] : ["状态"]).当前;
-            if ((字段 === "凭证日期预设" && c === 值) ||
-                (字段 === "凭证状态" && ["暂存", "已提交", "已审核", "已作废"].every(x => c.includes(x)))) return 成功({});
-            return null;
+            return (字段 === "凭证状态" ? 状态回显一致(c) : c === 值) ? 成功({}) : null;
         }
         if (字段 === "维度" && !window.__星瀚选择) {
             const i = 根.querySelector('td[data-code="fieldname"] input');
@@ -425,7 +430,9 @@
         if (列表) {
             const p = 页码属性();
             if (s.需实计 && !s.实计已返回 && p?.total >= s.计数上限) return null;
-            if (s.分段.get(1)?.length === 0 && s.应有 === 0 && (!p || p.total === 0)) {
+            if (s.分段.get(1)?.length === 0 && (!p || p.total === 0) &&
+                (s.应有 === 0 || (s.需实计 && s.实计已返回 && !p))) {
+                s.应有 = 0;
                 return s.列 ? 成功({下一页: null}) : 成功({专用结果: "本次查询确认返回零行"});
             }
             if (!p || !s.分段.has(1) || (s.请求页 && !s.分段.has(s.请求页))) return null;
@@ -525,12 +532,21 @@
         suppcfitem_number: "补充资料编码", suppcfitem_name: "补充资料项目", suppcfamount: "补充资料金额"
     };
 
+    function 列表状态一致(列, rows) {
+        if (标识 !== "gl_voucher" || 全部状态.every(名 => 目标状态.includes(名))) return true;
+        return "billstatus" in 列 && rows.every(r => {
+            const 值 = r[列.billstatus];
+            return 目标状态.some(名 => 值 === 名 || 值 === 状态码[名]);
+        });
+    }
+
     function 附件定位() {
         const s = window.__星瀚取数;
         if (!s?.列 || !任务.附件 || 标识 !== "gl_voucher") return 失败("缺少已经取齐的凭证列表");
         const keys = s.列;
         const hit = [];
         for (const [p, rows] of s.分段) {
+            if (!列表状态一致(keys, rows)) return 失败("列表实际凭证状态与任务筛选不一致");
             for (const [i, r] of rows.entries()) {
                 const 期间 = String(r[keys.period_name] || "").replace("第", "").replace(/年0+/, "年");
                 if (r[keys.org_name] === 任务.组织 && r[keys.booktype_name] === 任务.账簿 && 期间 === 任务.期间 &&
@@ -633,7 +649,7 @@
         }
         if (n.a === "showForm") {
             if (v.includes('"formId":"sim_vatinvoice"')) state.结果 = "已打开当前凭证的发票查询，原件下载需核对当前票面提供的入口";
-            if (v.includes('"formId":"rim_view_invoice"')) state.结果 = "已打开当前凭证的报账发票视图（rim_view_invoice），请从该窗口核对票面或下载文件";
+            if (v.includes('"formId":"rim_view_invoice"')) state.结果 = "已打开当前凭证的报账发票视图，如需自动保存票面请在任务中开启保存票面";
             if (v.includes('"formId":"bos_printpreview"') && v.includes("联查回单")) state.结果 = "已打开联查回单，尚未取得可校验的回单文件";
         }
         for (const [k, x] of Object.entries(n)) if (k !== "rows") 记录附件(x, state, depth + 1);
@@ -648,6 +664,7 @@
                 : Array.from({length: total}, (_, i) => st.行.get(i));
             if (raw.length !== total || raw.some(r => !Array.isArray(r))) return 失败("没有取齐本次查询的实际行");
             if (列表) {
+                if (!列表状态一致(st.列, raw)) return 失败("列表实际凭证状态与任务筛选不一致");
                 const 核实 = ["org_name", "period_name"].every(k => k in st.列) && (!任务.账簿 || "booktype_name" in st.列);
                 if (!核实 || raw.some(r => r[st.列.org_name] !== 任务.组织 ||
                     (任务.期间 && r[st.列.period_name]?.replace("第", "").replace(/年0+/, "年") !== 任务.期间) ||

@@ -162,8 +162,23 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
     def test_拒绝静默忽略用户的筛选条件(self):
         with self.assertRaisesRegex(ValueError, "未支持"):
             校验任务({"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期", "只有期末有余额": True})
-        with self.assertRaisesRegex(ValueError, "指定状态"):
-            校验任务({"功能": "序时账", "组织": "样本公司", "期间": "2026年7期", "状态": "已审核"})
+
+    def test_凭证状态支持单选多选及全部(self):
+        任务 = {"功能": "序时账", "组织": "样本组织", "期间": "2026年7期", "日期预设": "本期"}
+        self.assertNotIn("状态", 校验任务(任务))
+        for 输入, 预期 in (("全部", "全部"), ("已审核", ["已审核"]),
+                         (["已审核", "已提交", "已审核"], ["已审核", "已提交"])):
+            with self.subTest(状态=输入):
+                self.assertEqual(校验任务({**任务, "状态": 输入})["状态"], 预期)
+
+    def test_凭证状态拒绝空值未知值与非凭证任务(self):
+        任务 = {"功能": "凭证", "组织": "样本组织", "期间": "2026年7期", "日期预设": "本期"}
+        for 输入 in ([], "", None, "草稿", ["已审核", 1], ["已审核", {}], ["全部"]):
+            with self.subTest(状态=输入), self.assertRaisesRegex(ValueError, "状态"):
+                校验任务({**任务, "状态": 输入})
+        for 输入 in ("全部", [], None, "已审核"):
+            with self.subTest(状态=输入), self.assertRaisesRegex(ValueError, "状态筛选仅支持凭证列表"):
+                校验任务({**任务, "功能": "科目余额表", "状态": 输入})
 
     def test_回单下载与单纯查看分开授权(self):
         任务 = {"功能": "凭证", "组织": "样本公司", "账簿": "主账簿", "期间": "2026年7期",
@@ -404,6 +419,74 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             清单 = 保存发票票面(浏览, self.附件任务, Path(临时目录), {})["票面清单"]
         self.assertEqual([项["失败"] for 项 in 清单], ["票面内容不完整", "打开失败"])
         self.assertEqual(浏览.关闭次数, 2)
+
+    def test_报账票面按字节归档多份原件并核对历史摘要(self):
+        from 星瀚查账 import 保存发票票面, 校验归档PDF, 记入附件历史
+
+        PDF = 样本PDF().replace(b"startxref", b"%" + b"x" * (256 * 1024) + b"\nstartxref")
+        PNG = 样本图片("PNG")
+
+        class 报账发票页面:
+            文件 = {"00001": [PDF], "00002": [PNG, PDF], "00003": [PNG],
+                  "00004": [PDF, b"<html>sample</html>"]}
+
+            def __init__(self):
+                self.下载 = []
+                self.读取 = []
+                self.关闭次数 = 0
+
+            def 等待辅助(self, 类别, 动作, **参数):
+                assert 类别 == "发票票面"
+                if 动作 == "读取发票清单":
+                    return {"完成": True, "模式": "rim", "票号": list(self.文件)}
+                if 动作 == "关闭票面":
+                    self.关闭次数 += 1
+                    return {"完成": True}
+                assert 动作 == "下载报账票面", 动作
+                号码, 序号 = 参数["票号"], 参数.get("文件序号", 0)
+                self.下载.append((号码, 序号))
+                self.当前 = self.文件[号码][序号]
+                return {"完成": True, "大小": len(self.当前), "数量": len(self.文件[号码]),
+                        "类型": "application/octet-stream"}
+
+            def 辅助动作(self, 类别, 动作, *, 起点, 块大小=256 * 1024):
+                assert (类别, 动作) == ("发票票面", "读取票面文件")
+                self.读取.append((self.下载[-1], 起点))
+                return {"内容": b64encode(self.当前[起点:起点 + 块大小]).decode()}
+
+        浏览 = 报账发票页面()
+        任务 = {**self.附件任务, "附件": "发票", "保存票面": True}
+        历史 = {}
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            with self.assertRaisesRegex(ValueError, "本次凭证的发票清单中没有该票号"):
+                保存发票票面(浏览, {**任务, "发票号": "1"}, 根, 历史)
+            self.assertEqual(浏览.下载, [])
+            只取一张 = {**任务, "发票号": "00001"}
+            首次, = 保存发票票面(浏览, 只取一张, 根, 历史)["票面清单"]
+            self.assertEqual(浏览.下载, [("00001", 0)])
+            self.assertEqual(浏览.读取, [(('00001', 0), 0), (('00001', 0), 256 * 1024)])
+            文件 = Path(首次["文件"])
+            self.assertEqual(文件.read_bytes(), PDF)
+            self.assertEqual((首次["来源"], 首次["页数"], 首次["摘要"]), ("报账发票 PDF", 1, sha256(PDF).hexdigest()))
+            记入附件历史(历史, [首次])
+            复用, 多份, 单图, 无效 = 保存发票票面(浏览, 任务, 根, 历史)["票面清单"]
+            self.assertTrue(复用["复用"])
+            self.assertEqual(浏览.下载, [("00001", 0), ("00002", 0), ("00002", 1), ("00003", 0),
+                                      ("00004", 0), ("00004", 1)])
+            self.assertEqual(浏览.关闭次数, 4)
+            for 项, 页数 in ((多份, 2), (单图, 1)):
+                合成 = Path(项["文件"])
+                self.assertTrue(合成.name.endswith(f"_样本账簿_发票票面_{项['发票号']}.pdf"))
+                内容 = 合成.read_bytes()
+                self.assertEqual((项["来源"], 项["页数"], 项["摘要"]), ("报账发票合成 PDF", 页数, sha256(内容).hexdigest()))
+                self.assertEqual(校验归档PDF(内容), 页数)
+            self.assertIn("不是可读的 PDF 或图片", 无效["失败"])
+            self.assertEqual(list(根.rglob("*_00004.pdf")), [])
+            文件.write_bytes(b"modified sample")
+            损坏, = 保存发票票面(浏览, 只取一张, 根, 历史)["票面清单"]
+            self.assertIn("不再与清单一致", 损坏["失败"])
+            self.assertEqual(文件.read_bytes(), b"modified sample")
 
     def test_轻分析工作簿校验支持非科目维度并拒绝空表(self):
         import 星瀚查账
@@ -671,6 +754,80 @@ for (const [响应, 文案, 状态] of [
 }
 日期条件.innerText = '记账日期1999-03-01至1999-03-31';
 assert.deepEqual(运行('选择', {字段: '历史记账日期', 值: '1999-03-01,1999-03-31'}), {完成: true});
+日期条件.innerText = '记账日期上一期';
+工具.onClick = () => { 请求 = fetch(url('viewinvoice')); };
+global.fetch = async 地址 => new Response(JSON.stringify(地址 === url('refresh') ? 首批 :
+    [{a: 'showForm', p: {formId: 'rim_view_invoice'}}]));
+const 发票 = (步骤) => 运行(步骤, {任务: {...任务, 附件: '发票'}});
+assert.deepEqual(发票('开始'), {完成: true});
+await 请求;
+assert.deepEqual(发票('附件定位'), {完成: true});
+assert.deepEqual(发票('附件选中'), {完成: true});
+assert.deepEqual(发票('附件入口'), {完成: true});
+await 请求;
+assert.match(发票('附件结果')?.专用结果 || '', /报账发票视图.*开启保存票面/);
+""")
+
+    def test_凭证状态前端按集合重设(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+const 选项 = [{label: '暂存', value: 'A'}, {label: '已提交', value: 'B'},
+    {label: '已审核', value: 'C'}, {label: '已作废', value: 'D'}];
+let 回写;
+const 控制 = 节点('', {__reactFiberSample: {memoizedProps: {options: 选项, value: ['A', 'B', 'C', 'D'],
+    onChange: 值 => { 回写 = 值; }}}});
+const 状态 = 控件('状态', [], '暂存 已提交 已审核 已作废');
+const 查询 = 状态.querySelector;
+状态.querySelector = s => s === '.kd-cq-select' ? 控制 : 查询(s);
+const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期', [], '本期'), 状态];
+document = {querySelectorAll: s => s === '.kd-cq-querypanel-compact-item' ? 过滤 : []};
+const 任务 = {组织: '样本组织', 日期预设: '本期', 期间: '1999年3期', 状态: ['已审核']};
+const 调用 = (名, extra = {}) => 动作({动作: 名, 标识: 'gl_voucher', 类别: '列表', 任务, ...extra});
+const 条件 = {字段: '凭证状态', 值: '已审核'};
+assert.deepEqual(调用('准备'), {完成: true, 待设置: [条件]});
+assert.equal(调用('选择', 条件), null);
+assert.deepEqual(调用('打开选择', 条件), {完成: true});
+assert.deepEqual(回写, ['C']);
+状态.innerText = '状态已审核';
+assert.deepEqual(调用('选择', 条件), {完成: true});
+assert.deepEqual(调用('准备'), {完成: true, 待设置: []});
+
+const 多选 = {任务: {...任务, 状态: ['已审核', '已提交']}, 字段: '凭证状态', 值: '已审核,已提交'};
+assert.equal(调用('选择', 多选), null);
+assert.deepEqual(调用('打开选择', 多选), {完成: true});
+assert.deepEqual(回写, ['C', 'B']);
+状态.innerText = '状态已提交 已审核';
+assert.deepEqual(调用('选择', 多选), {完成: true});
+const 全部 = {任务: {...任务, 状态: '全部'}, 字段: '凭证状态'};
+assert.deepEqual(调用('打开选择', 全部), {完成: true});
+assert.deepEqual(回写, ['A', 'B', 'C', 'D']);
+""")
+
+    def test_凭证状态前端拦截不匹配结果或缺列(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+document = {querySelectorAll: () => []};
+const 任务 = {组织: '样本组织', 期间: '1999年3期', 状态: ['已审核']};
+const 调用 = (名, 当前任务 = 任务) => 动作({动作: 名, 标识: 'gl_voucher', 类别: '列表', 任务: 当前任务});
+const 列 = {org_name: 0, period_name: 1, rk: 2, billstatus: 3};
+const 批次 = 状态组 => 状态组.map((值, i) => ['样本组织', '1999年第03期', `row${i}`, 值]);
+const 数据 = (状态组, 列映射 = 列) => {
+    window.__星瀚取数 = {列: 列映射, 分段: new Map([[1, 批次(状态组)]]), 应有: 状态组.length};
+};
+数据(['C', '已审核']);
+assert.equal(调用('结果').total, 2);
+数据(['C', 'B']);
+assert.equal(调用('结果', {...任务, 状态: ['已审核', '已提交']}).total, 2);
+assert.match(调用('结果').错误 || '', /列表实际凭证状态与任务筛选不一致/);
+assert.match(调用('附件定位', {...任务, 附件: '发票'}).错误 || '', /列表实际凭证状态与任务筛选不一致/);
+数据(['C', '已提交']);
+assert.match(调用('结果').错误 || '', /列表实际凭证状态与任务筛选不一致/);
+数据(['C'], {org_name: 0, period_name: 1, rk: 2});
+assert.match(调用('结果').错误 || '', /列表实际凭证状态与任务筛选不一致/);
+assert.equal(调用('结果', {...任务, 状态: '全部'}).total, 1);
 """)
 
     def test_列表缺少指定账簿控件时结果强制核对账簿列且报表查询前报错(self):
@@ -874,20 +1031,151 @@ assert.deepEqual(后台({动作: '附件选中', 标识: 'gl_voucher', 类别: '
 assert.equal(后台({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务}), null);
 """)
 
-    def test_发票票面遇到报账发票视图立即明确回报不超时(self):
-        self.运行前端测试(r"""
+    def 运行报账发票前端测试(self, 场景):
+        前置 = r"""
 const 动作 = 加载('星瀚发票票面');
 window.__星瀚页面接口 = 加载('星瀚页面接口')();
 location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
-let 请求;
+const 初始 = '/ierp/form/batchInvokeAction.do?f=rim_view_invoice&ac=loadData';
+const 切换 = '/ierp/form/invokeAction.do?f=rim_view_invoice&ac=entryRowClick';
+const 地址 = '/ierp/attachment/download.do?path=%2Fsample&other=1';
+let 请求, 首包, 次包, 下载, 下载请求, 卡片 = [];
+const 响应 = (数量, 流水号, 票号, 文件地址 = [地址]) => ({批次: [
+    {a: 'u', p: 数量 === null ? [] : [{k: 'invoice_count', text: String(数量)}]},
+    {a: 'u', p: 流水号 === null ? [] : [{k: 'v_serial_no', v: 流水号},
+        {k: 'l_key_1', text: '其他字段'}, {k: 'l_value_1', text: '禁止误取'},
+        {k: 'l_key_3', text: '发票号码'}, {k: 'l_value_3', text: 票号},
+        {k: 'invoice_customcontrolap', v: {list: 文件地址.map(downloadUrl => ({fileName: '样本.data', downloadUrl, fileKey: 'sample'}))}}]},
+]});
 const 工具 = {model: {key: 'viewinvoice'}, onClick() {
-    请求 = fetch('/ierp/form/batchInvokeAction.do?f=rim_view_invoice&ac=loadData');
+    请求 = fetch(初始);
 }};
 const 按钮 = 节点('查看发票', {getAttribute: () => 'viewinvoice', __reactFiberSample: {memoizedProps: 工具}});
-document = {querySelectorAll: s => s === '[data-btn-key="viewinvoice"]' ? [按钮] : []};
-global.fetch = async () => new Response(JSON.stringify([{a: 'setVisible', p: {keys: ['download_invoice_file']}}]));
-assert.equal(await 动作('读取发票清单', {}), null);
+const 弹窗 = 节点('报账发票', {querySelectorAll: s => s === '[id^="typeflexpanel1_"]' ? 卡片 : []});
+document = {querySelectorAll: s => ({'[data-btn-key="viewinvoice"]': [按钮], '.kd-cq-bill-modal': [弹窗]})[s] || []};
+global.fetch = async (url, 配置) => {
+    if (url instanceof URL) url = url.pathname + url.search;
+    if (url === 初始 || url === 切换) return new Response(JSON.stringify(url === 初始 ? 首包 : 次包));
+    下载请求 = {url, 配置};
+    return new Response(下载, {headers: {'content-type': 'application/octet-stream'}});
+};
+const 读 = () => 动作('读取发票清单', {});
+const 初次读取 = async () => {
+    assert.equal(await 读(), null);
+    await 请求;
+    return 读();
+};
+"""
+        self.运行前端测试(前置 + 场景)
+
+    def test_报账发票单张读取票号并下载二进制原件(self):
+        PDF, 图片 = [b64encode(内容).decode() for 内容 in (样本PDF(), 样本图片("PNG"))]
+        self.运行报账发票前端测试(f"const PDF = '{PDF}', 图片 = '{图片}';\n" + r"""
+首包 = 响应(1, 'serialA', '00001', [地址, 地址.replace('sample', 'image')]);
+assert.deepEqual(await 初次读取(), {完成: true, 票号: ['00001'], 模式: 'rim'});
+for (const [序号, 内容] of [PDF, 图片].entries()) {
+    下载 = Buffer.from(内容, 'base64');
+    const 参数 = 序号 ? {票号: '00001', 文件序号: 序号} : {票号: '00001'};
+    assert.deepEqual(await 动作('下载报账票面', 参数), {完成: true, 大小: 下载.length, 数量: 2});
+    assert.equal(new URL(下载请求.url, location.href).href, new URL(序号 ? 地址.replace('sample', 'image') : 地址, location.href).href);
+    assert.equal(下载请求.配置.credentials, 'same-origin');
+    assert.equal(下载请求.配置.redirect, 'error');
+    assert.ok(下载请求.配置.signal instanceof AbortSignal);
+    const 片 = await 动作('读取票面文件', {起点: 2, 块大小: 5});
+    assert.deepEqual(Buffer.from(片.内容, 'base64'), 下载.subarray(2, 7));
+    assert.deepEqual(await 动作('关闭票面', {}), {完成: true});
+    assert.match((await 动作('读取票面文件', {起点: 0})).错误 || '', /尚未下载/);
+}
+下载 = Buffer.alloc(600 * 1024, 7);
+await 动作('下载报账票面', {票号: '00001'});
+assert.equal(Buffer.from((await 动作('读取票面文件', {起点: 1})).内容, 'base64').length, 256 * 1024);
+assert.equal(Buffer.from((await 动作('读取票面文件', {起点: 1, 块大小: 600 * 1024})).内容, 'base64').length, 512 * 1024);
+""")
+
+    def test_报账发票多张逐卡片等待新流水号并绑定对应文件(self):
+        self.运行报账发票前端测试(r"""
+首包 = 响应(2, 'serialB', '00002');
+次包 = 响应(null, 'serialB', '00002');
+const 等切换 = Promise.withResolvers();
+let 点击 = 0;
+const 父节点 = 节点('', {__reactPropsSample: {onClick() {
+    点击++;
+    请求 = 等切换.promise.then(() => fetch(new URL(切换, location.href)));
+}}});
+const 第一张 = 节点('', {id: 'typeflexpanel1_1_1001serialA', parentElement: 父节点});
+const 第二张 = 节点('', {id: 'typeflexpanel1_2_1001serialB'});
+卡片 = [第二张, 节点('', {id: 'typeflexpanel1_hidden', getClientRects: () => []})];
+assert.equal(await 初次读取(), null);
+assert.equal(点击, 0);
+卡片.unshift(第一张);
+assert.equal(await 读(), null);
+assert.equal(点击, 1);
+assert.equal(await 读(), null);
+assert.equal(点击, 1);
+await fetch(切换);
+assert.equal(await 读(), null);
+assert.equal(点击, 1);
+次包 = 响应(null, 'serialA', '00001', [地址.replace('sample', 'cardA')]);
+等切换.resolve();
 await 请求;
-const 结果 = await 动作('读取发票清单', {});
-assert.match(结果?.错误 || '', /rim_view_invoice|报账发票/);
+const 清单 = await 读();
+assert.equal(清单?.模式, 'rim');
+assert.equal(清单?.完成, true);
+assert.deepEqual(清单.票号.slice().sort(), ['00001', '00002']);
+下载 = Buffer.from('sample');
+for (const [票号, 路径] of [['00001', '/cardA'], ['00002', '/sample']]) {
+    assert.equal((await 动作('下载报账票面', {票号})).完成, true);
+    assert.equal(new URL(下载请求.url, location.href).searchParams.get('path'), 路径);
+    assert.deepEqual(await 动作('关闭票面', {}), {完成: true});
+}
+""")
+
+    def test_报账发票无发票和缺票号分别回报(self):
+        self.运行报账发票前端测试(r"""
+首包 = 响应(0, null, null);
+assert.deepEqual(await 初次读取(), {完成: true, 票号: [], 模式: 'rim'});
+delete window.__星瀚发票清单;
+首包 = 响应(1, 'serialA', '');
+assert.match((await 初次读取())?.错误 || '', /发票号码/);
+delete window.__星瀚发票清单;
+首包.批次[1].p = [{k: 'v_serial_no', v: 'serialA'}];
+assert.match((await 初次读取())?.错误 || '', /发票号码/);
+""")
+
+    def test_报账发票拒绝跨源带凭据或路径不符的链接(self):
+        self.运行报账发票前端测试(r"""
+for (const 链接 of ['https://other.invalid' + 地址, 'https://sample:sample@example.invalid' + 地址,
+    地址.replace('download.do', 'preview.do'), 地址.split('?')[0], 地址.replace('%2Fsample', '')]) {
+    delete window.__星瀚发票清单;
+    首包 = 响应(1, 'serialA', '00001', [地址, 链接]);
+    assert.match((await 初次读取())?.错误 || '', /报账发票.*下载链接/);
+    assert.equal(下载请求, undefined);
+}
+""")
+
+    def test_列表零行带占位计数且实计返回隐藏分页器时确认返回零行(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期', [], '2026-11-20至2026-11-30'),
+    控件('状态', [], '已审核')];
+const url = ac => `/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=${ac}`;
+let 请求1, 请求2;
+const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+    请求1 = fetch(url('refresh'));
+    请求2 = fetch(url('getRealCount'));
+}}});
+document = {querySelectorAll: s => ({'.kd-cq-querypanel-compact-item': 过滤,
+    '.kd-cq-toolbar-item[data-btn-key]': [刷新]}[s] || [])};
+const 任务 = {组织: '样本组织', 期间: '2026年11期', 起日: '2026-11-20', 止日: '2026-11-30', 状态: ['已审核']};
+const 首批 = {datacount: 100000, limitdatacount: 100000, isgetrealcount: true,
+    dataindex: {org_name: 0, period_name: 1, billstatus: 2, rk: 3}, rows: []};
+global.fetch = async 地址 => new Response(JSON.stringify(地址 === url('refresh') ? 首批 : [{a: 'u', p: []}]));
+assert.deepEqual(动作({动作: '开始', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+await 请求1;
+await 请求2;
+assert.deepEqual(动作({动作: '进度', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true, 下一页: null});
+const 提取 = 动作({动作: '结果', 标识: 'gl_voucher', 类别: '列表', 任务});
+assert.equal(提取.total, 0);
+assert.deepEqual(提取.rows, []);
 """)

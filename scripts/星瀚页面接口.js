@@ -60,14 +60,16 @@
             [起点, 数量], 报表源.getPost(m.pageId)(window.store.getState()));
     }
 
-    function 选中行键(元素, 行键) {
+    function 选中行键(元素, 行键, 允许行键 = null) {
         const p = 组件(元素, q => typeof q.primaryKey === "function" && Array.isArray(q.dataSource) &&
             Array.isArray(q.rowSelection?.value) && typeof q.rowSelection.onChange === "function");
         if (!p || 行键 == null) return null;
         const 匹配 = p.dataSource.filter(r => String(p.primaryKey(r)) === String(行键));
         if (匹配.length !== 1 || p.rowSelection.isDisabled?.(匹配[0])) return null;
         const k = p.primaryKey(匹配[0]);
-        if (p.rowSelection.value.length === 1 && String(p.rowSelection.value[0]) === String(k)) return true;
+        const 已选 = p.rowSelection.value.map(String);
+        const 允许 = 允许行键 ? new Set(允许行键.map(String)) : new Set([String(k)]);
+        if (已选.includes(String(k)) && 已选.every(x => 允许.has(x))) return true;
         p.rowSelection.onChange([k], k, [k], "check");
         return false;
     }

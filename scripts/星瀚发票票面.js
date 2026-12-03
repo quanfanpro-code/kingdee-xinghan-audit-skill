@@ -58,7 +58,11 @@
             const u = new URL(地址, location.href);
             if (u.origin !== location.origin || !/\/ierp\/form\/(?:batchInvokeAction|invokeAction)\.do$/.test(u.pathname)) return r;
             const f = u.searchParams.get("f"), ac = u.searchParams.get("ac");
-            if (!["gl_voucher", "sim_vatinvoice", "sim_invoice_show"].includes(f)) return r;
+            if (!["gl_voucher", "sim_vatinvoice", "sim_invoice_show", "rim_view_invoice"].includes(f)) return r;
+            if (f === "rim_view_invoice") {
+                状态.错误 = "当前凭证打开的是报账发票视图（rim_view_invoice），固定入口暂仅自动保存发票查询清单（sim_vatinvoice）的票面";
+                return r;
+            }
             try {
                 const d = await r.clone().json();
                 if (f === "gl_voucher" && ["viewinvoice", "entryRowClick"].includes(ac)) {
@@ -98,6 +102,20 @@
     }
     const 状态 = window.__星瀚发票清单;
     if (!状态) return 错误("请先读取本次凭证的发票清单");
+    if (动作 === "关闭票面") {
+        const 显示 = 可见窗("查看发票");
+        if (!显示.length) {
+            状态.正在打开 = null;
+            状态.地址 = null;
+            状态.横滚步 = null;
+            return 完成({});
+        }
+        const n = 显示.length === 1 && 显示[0].querySelector("i.kdfont-guanbi8");
+        const p = n && 接口.属性节点(n);
+        if (typeof p?.onClick !== "function") return 错误("无法定位当前票面的关闭动作");
+        p.onClick({stopPropagation() {}, preventDefault() {}});
+        return null;
+    }
     if (状态.错误) return 错误(状态.错误);
     const 各窗 = 可见窗("发票查询");
     if (各窗.length > 1) return 错误("存在多个发票清单，无法核实与当前凭证的绑定");
@@ -139,10 +157,14 @@
         if (命中.length > 1) return 错误("列表显示多个相同票号，需核实票面归属");
         if (!命中.length) {
             const 横向 = 窗.querySelector(".kd-sticky-scroll");
-            if (横向 && 状态.对齐票号 !== 参数.票号) {
-                // 后台窄窗口只渲染当前横向区间，浏览器滚动后由表格加载发票号码列。
-                横向.scrollLeft = 255;
-                状态.对齐票号 = 参数.票号;
+            if (横向?.clientWidth > 0) {
+                const 末端 = Math.max(0, 横向.scrollWidth - 横向.clientWidth);
+                if (横向.scrollLeft >= 末端 && 状态.横滚步?.票号 === 参数.票号 && 状态.横滚步.位置 === 末端) {
+                    return 错误("横向滚动已到末端，未找到本次凭证的发票号码");
+                }
+                const 步长 = Math.max(200, Math.floor(横向.clientWidth * 0.7));
+                横向.scrollLeft = Math.min(末端, 横向.scrollLeft + 步长);
+                状态.横滚步 = {票号: 参数.票号, 位置: 横向.scrollLeft};
             }
             return null;
         }
@@ -151,18 +173,6 @@
         状态.正在打开 = 参数.票号;
         状态.地址 = null;
         p.onClick({stopPropagation() {}});
-        return null;
-    }
-    if (动作 === "关闭票面") {
-        const 显示 = 可见窗("查看发票");
-        if (!显示.length) {
-            状态.正在打开 = null;
-            return 完成({});
-        }
-        const n = 显示.length === 1 && 显示[0].querySelector("i.kdfont-guanbi8");
-        const p = n && 接口.属性节点(n);
-        if (typeof p?.onClick !== "function") return 错误("无法定位当前票面的关闭动作");
-        p.onClick({stopPropagation() {}, preventDefault() {}});
         return null;
     }
     return 错误("未识别的发票动作");

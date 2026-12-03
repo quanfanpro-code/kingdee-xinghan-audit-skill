@@ -33,7 +33,7 @@
     };
     const 日报日期 = 键 => {
         const c = 读取(["记账日期"]);
-        const 日期 = [...(c.节点?.querySelectorAll("input") || [])].filter(e => 可见(e) && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(e.value));
+        const 日期 = [...(c.节点?.querySelectorAll("input") || [])].filter(e => 可见(e) && ["text", "date"].includes(e.type));
         const 输入 = 日期[键 === "起日" ? 0 : 1];
         return 日期.length === 2 ? {节点: c.节点, 输入, 当前: 输入.value} : {节点: null, 当前: ""};
     };
@@ -44,8 +44,7 @@
     const 实际字段 = {
         "组织": ["核算组织"], "账簿": ["账簿", "会计账簿", "账簿类型"],
         "开始期间": ["开始期间", "起始期间"], "结束期间": ["结束期间"],
-        "期间": ["会计期间", "期间"], "起日": ["开始日期", "起始日期", "开始记账日期"],
-        "止日": ["结束日期", "截止日期", "结束记账日期"], "记账截止": ["记账日期"],
+        "期间": ["会计期间", "期间"], "记账截止": ["记账日期"],
         "账龄截止": ["截止日期"], "方案": ["多栏账方案"], "科目": ["科目", "会计科目"]
     };
 
@@ -63,7 +62,7 @@
         }
         const 范围 = [["组织", 任务.组织]];
         if (任务.账簿 && (读取(实际字段.账簿).节点 || !列表)) 范围.push(["账簿", 任务.账簿]);
-        if (类别 === "日期报表") 范围.push(["起日", 任务.起日], ["止日", 任务.止日]);
+        if (类别 === "日期报表") 范围.push(["日报日期范围", `${任务.起日}, ${任务.止日}`]);
         else if (类别 === "账龄") 范围.push(["记账截止", 任务.记账截止], ["账龄截止", 任务.账龄截止]);
         else if (标识 === "gl_voucher") {
             if (任务.起日 && 任务.止日) 范围.push(["历史记账日期", 任务.起日 + "," + 任务.止日]);
@@ -111,7 +110,13 @@
                 if (显示历史日期() !== 值) 待设置.push({字段: 键, 值});
                 continue;
             }
-            const 实值 = 类别 === "日期报表" && ["起日", "止日"].includes(键) ? 日报日期(键) : 读取(候选);
+            if (键 === "日报日期范围") {
+                const 起 = 日报日期("起日"), 止 = 日报日期("止日");
+                if (!起.节点) return 控件().length ? 失败("当前页面无法核实字段「日报日期范围」") : null;
+                if (起.当前 !== 任务.起日 || 止.当前 !== 任务.止日) 待设置.push({字段: 键, 值});
+                continue;
+            }
+            const 实值 = 读取(候选);
             if (!实值.节点) {
                 if (!控件().length) return null;
                 return 失败("当前页面无法核实字段「" + 键 + "」");
@@ -168,17 +173,40 @@
         if (["凭证日期预设", "凭证状态", "历史记账日期"].includes(字段)) {
             return 列表筛选命令();
         }
+        const 接口 = window.__星瀚页面接口;
+        if (字段 === "日报日期范围") {
+            const 输入 = 日报日期("起日").输入;
+            const 直接范围 = 接口?.组件(输入, p => p.model?.key === "daterange" && typeof p.onChange === "function");
+            if (直接范围) {
+                直接范围.onChange(值);
+                return 成功({});
+            }
+            const 日期范围 = 接口?.组件(输入, p => Array.isArray(p.value) && p.value.length === 2 &&
+                p.value.every(d => typeof d?.clone === "function") && typeof p.onChange === "function");
+            if (!日期范围) return 失败("未找到日报日期范围的设置接口");
+            const 日期 = 值.split(", ").map((s, i) => {
+                const [年, 月, 日] = s.split("-").map(Number);
+                return 日期范围.value[i].clone().date(1).year(年).month(月 - 1).date(日);
+            });
+            日期范围.onChange(日期);
+            return 成功({});
+        }
+        if (["记账截止", "账龄截止"].includes(字段)) {
+            const 输入 = 读取(实际字段[字段]).输入;
+            const 控件键 = 字段 === "记账截止" ? "bookeddate" : "expiredate";
+            const p = 接口?.组件(输入, p => p.model?.key === 控件键 && typeof p.onChange === "function");
+            if (!p) return 失败("未找到「" + 字段 + "」的日期设置接口");
+            p.onChange(值);
+            return 成功({});
+        }
         if (字段 === "维度") {
             const 单元格 = [...根.querySelectorAll('td[data-code="fieldname"]')].filter(可见);
             if (单元格.length !== 1 || 文字(单元格[0])) return 失败("维度条件已有别的值，无法安全覆盖");
             if (!按动作(单元格[0])) return 失败("维度编辑入口未找到");
             return 成功({});
         }
-        const c = 类别 === "日期报表" && ["起日", "止日"].includes(字段) ? 日报日期(字段) : 读取(实际字段[字段]);
+        const c = 读取(实际字段[字段]);
         if (!c.输入) return 失败("当前字段的选择输入框未找到");
-        if (["起日", "止日", "记账截止", "账龄截止"].includes(字段)) {
-            return 失败("当前日期与任务不一致。请使用已核验的日期选择步骤设置后再取数");
-        }
         if (!选择器动作(c.输入)) return 失败("当前字段没有唯一可用的基础资料查找动作");
         window.__星瀚选择 = {字段, 值};
         return 成功({});
@@ -186,11 +214,17 @@
 
     function 显示历史日期() {
         const c = 读取(["记账日期", "日期"]);
-        const 所见 = 文字(c.节点).match(/20[0-9]{2}-[0-9]{2}-[0-9]{2}/g);
+        const 所见 = 文字(c.节点).match(/[0-9]{4}-[0-9]{2}-[0-9]{2}/g);
         return 所见?.length === 2 ? 所见.join(",") : "";
     }
 
     function 选择() {
+        if (字段 === "日报日期范围") {
+            return 日报日期("起日").当前 === 任务.起日 && 日报日期("止日").当前 === 任务.止日 ? 成功({}) : null;
+        }
+        if (["记账截止", "账龄截止"].includes(字段)) {
+            return 读取(实际字段[字段]).当前 === 值 ? 成功({}) : null;
+        }
         if (字段 === "历史记账日期") return 显示历史日期() === 值 ? 成功({}) : null;
         if (字段 === "凭证日期预设" || 字段 === "凭证状态") {
             const c = 读取(字段 === "凭证日期预设" ? ["记账日期", "日期"] : ["状态"]).当前;
@@ -332,17 +366,30 @@
         const previous = window.fetch;
         const hook = async function (...args) {
             const response = await previous.apply(this, args);
-            const u = new URL(typeof args[0] === "string" ? args[0] : args[0]?.url || location.href, location.href);
+            const u = new URL(args[0]?.url || args[0] || location.href, location.href);
             const kind = u.searchParams.get("ac");
             if (u.origin === location.origin && u.searchParams.get("f") === 标识 &&
                 /\/form\/(?:batchInvokeAction|invokeAction)\.do$/.test(u.pathname)) {
+                const 影像 = kind === "imagereview" && !任务.下载原件 ? st.附件 : null;
+                if (影像 && !response.ok) {
+                    影像.结果 = response.status === 403 ? "当前账号未取得该影像的访问权限" : "金蝶未完成影像查询";
+                    return response;
+                }
                 if (!response.ok) st.错误 = "查询接口返回异常状态 " + response.status;
                 try {
                     const body = await response.clone().json();
-                    if (st.附件) 记录附件(body, st.附件);
+                    if (影像) {
+                        const 处理 = 拦截影像弹窗(body, 影像);
+                        记录附件(body, 影像);
+                        if (处理.已拦截) return new Response(JSON.stringify(处理.数据 ?? {}), {
+                            status: response.status, headers: {"content-type": "text/json;charset=utf-8"}
+                        });
+                    } else if (st.附件) 记录附件(body, st.附件);
                     else if (kind === "getRealCount") st.实计已返回 = true;
                     else if (!列表 || ["loadData", "refresh", "commonSearch", "setPageIndex"].includes(kind)) 整理响应(body, st, kind);
-                } catch {}
+                } catch {
+                    if (影像) 影像.结果 = "金蝶影像查询响应无法读取";
+                }
             }
             return response;
         };
@@ -493,7 +540,7 @@
             }
         }
         if (!hit.length || !hit[0].id || hit.some(x => x.id !== hit[0].id)) return 失败("当次结果未唯一定位到指定凭证");
-        s.附件 = {目标: hit[0], 结果: null};
+        s.附件 = {目标: hit[0], 行键组: hit.map(x => String(x.行键)), 结果: null};
         const pager = 页码属性();
         if (pager?.current !== hit[0].p) pager?.onChange(hit[0].p, pager.pageSize);
         return 成功({});
@@ -511,7 +558,7 @@
             if (!body) return null;
             const 接口 = window.__星瀚页面接口;
             const 框 = body.querySelector('input[type="checkbox"]');
-            const 已选 = 接口.选中行键(框, hit.行键);
+            const 已选 = 接口.选中行键(框, hit.行键, s.附件.行键组);
             if (已选 !== null) return 已选 ? 成功({}) : null;
             body.scrollTop = Math.min(body.scrollHeight - body.clientHeight,
                 Math.floor(body.scrollHeight * hit.i / s.分段.get(hit.p).length));
@@ -544,6 +591,34 @@
         return 成功({});
     }
 
+    function 拦截影像弹窗(数据, state) {
+        let 已拦截 = false, 有入口 = false;
+        function 是影像入口(值) {
+            if (typeof 值 === "string") {
+                try {
+                    const u = new URL(值, 路径);
+                    return /^https?:$/.test(u.protocol) && !u.username && !u.password && !u.hash &&
+                        /^\/imgsys-web\/third\/imgapprove\/?$/.test(u.pathname) && u.searchParams.getAll("userKey").some(k => k.trim());
+                } catch { return false; }
+            }
+            return 值 && typeof 值 === "object" && Object.values(值).some(是影像入口);
+        }
+        function 过滤(值) {
+            if (!值 || typeof 值 !== "object") return 值;
+            if (值.a === "openUrl") {
+                已拦截 = true;
+                有入口 ||= 是影像入口(值.p);
+                return undefined;
+            }
+            if (Array.isArray(值)) return 值.map(过滤).filter(项 => 项 !== undefined);
+            return Object.fromEntries(Object.entries(值).map(([键, 项]) => [键, 过滤(项)]));
+        }
+        const 处理 = 过滤(数据);
+        if (有入口) state.结果 = "当前凭证存在关联影像，如需自动下载原件请在任务中开启下载原件";
+        else if (已拦截) state.结果 = "金蝶未返回可核实的凭证影像入口";
+        return {已拦截, 数据: 处理};
+    }
+
     function 记录附件(n, state, depth = 0) {
         if (!n || typeof n !== "object" || depth > 12) return;
         if (Array.isArray(n)) {
@@ -553,11 +628,12 @@
         const v = n.p ? JSON.stringify(n.p) : "";
         if (/notification|message/i.test(n.a || "")) {
             if (v.includes("没有关联的电子回单")) state.结果 = "当前凭证的上游单据没有关联电子回单";
-            if (v.includes("当前凭证无影像")) state.结果 = "当前凭证的影像入口提示无影像";
-            if (v.includes("无访问权限")) state.结果 = "当前账号未取得该附件的访问权限";
+            if (/无影像|没有影像/.test(v) && !state.结果) state.结果 = "当前凭证的影像入口提示无影像";
+            if (/无访问权限|没有(?:访问)?权限|无权限/.test(v)) state.结果 = "当前账号未取得该附件的访问权限";
         }
         if (n.a === "showForm") {
             if (v.includes('"formId":"sim_vatinvoice"')) state.结果 = "已打开当前凭证的发票查询，原件下载需核对当前票面提供的入口";
+            if (v.includes('"formId":"rim_view_invoice"')) state.结果 = "已打开当前凭证的报账发票视图（rim_view_invoice），请从该窗口核对票面或下载文件";
             if (v.includes('"formId":"bos_printpreview"') && v.includes("联查回单")) state.结果 = "已打开联查回单，尚未取得可校验的回单文件";
         }
         for (const [k, x] of Object.entries(n)) if (k !== "rows") 记录附件(x, state, depth + 1);
@@ -572,14 +648,14 @@
                 : Array.from({length: total}, (_, i) => st.行.get(i));
             if (raw.length !== total || raw.some(r => !Array.isArray(r))) return 失败("没有取齐本次查询的实际行");
             if (列表) {
-                const 核实 = ["org_name", "period_name"].every(k => k in st.列);
+                const 核实 = ["org_name", "period_name"].every(k => k in st.列) && (!任务.账簿 || "booktype_name" in st.列);
                 if (!核实 || raw.some(r => r[st.列.org_name] !== 任务.组织 ||
                     (任务.期间 && r[st.列.period_name]?.replace("第", "").replace(/年0+/, "年") !== 任务.期间) ||
                     (任务.账簿 && r[st.列.booktype_name] !== 任务.账簿))) return 失败("列表回读组织、账簿或期间与任务不一致");
                 if (任务.起日 && 任务.止日 && raw.some(r => {
                     const v = r[st.列.bookeddate];
                     const d = String(Array.isArray(v) ? v[0] : v || "").slice(0, 10);
-                    return !/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(d) || d < 任务.起日 || d > 任务.止日;
+                    return !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d) || d < 任务.起日 || d > 任务.止日;
                 })) return 失败("列表实际记账日期超出本次约定区间");
                 const keys = new Set(raw.map(r => r[st.列.rk]));
                 if (keys.size !== total) return 失败("列表分批结果包含重复行");

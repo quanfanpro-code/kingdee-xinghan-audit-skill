@@ -1,4 +1,4 @@
-"""验证读取范围、行数和本地工作簿。"""
+﻿"""验证读取范围、行数和本地工作簿。"""
 import json
 import os
 import sys
@@ -545,6 +545,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             进度 = 根 / "星瀚任务清单.jsonl"
             进度.write_text(json.dumps({**首次, "范围": 任务}) + "\n", encoding="utf-8")
             目录 = Path(首批[0]["文件"]).parent
+            self.assertEqual(目录, 根 / "样本组织" / "2026年07期_样本账簿_记字00123号")
             _, 历史 = 查账.加载任务进度(进度, 根)
             浏览.失败ID = None
             浏览.页 = "列表"
@@ -574,6 +575,43 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertIn("失败", 冲突["原件清单"][0])
             self.assertIn("失败", 冲突["合并阅读件"])
             self.assertEqual(冲突文件.read_bytes(), b"local conflict")
+
+    def test_复用原归档目录并在新目录生成合并件(self):
+        import 星瀚查账 as 查账
+
+        任务 = {**self.附件任务, "附件": "影像", "下载原件": True}
+        浏览 = 附件测试页面()
+        浏览.失败ID = None
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            首次 = 查账.下载凭证影像(浏览, 任务, 根, {})
+            旧目录 = 根 / "样本组织" / "2026年7期" / "样本账簿" / "记字00123号"
+            新目录 = 根 / "样本组织" / "2026年07期_样本账簿_记字00123号"
+            self.assertEqual(Path(首次["原件清单"][0]["文件"]).parent, 新目录)
+            旧目录.parent.mkdir(parents=True)
+            新目录.rename(旧目录)
+            for 项 in 首次["原件清单"]:
+                项["文件"] = str(旧目录 / Path(项["文件"]).name)
+            进度 = 根 / "星瀚任务清单.jsonl"
+            进度.write_text(json.dumps({**首次, "范围": 任务}) + "\n", encoding="utf-8")
+            _, 历史 = 查账.加载任务进度(进度, 根)
+
+            浏览.下载.clear()
+            任务["合并阅读件"] = True
+            结果 = 查账.下载凭证影像(浏览, 任务, 根, 历史[新目录])
+            self.assertEqual(浏览.下载, [])
+            self.assertTrue(all(项["复用"] for 项 in 结果["原件清单"]))
+            合并 = Path(结果["合并阅读件"]["文件"])
+            self.assertEqual(合并.parent, 新目录)
+            self.assertEqual(查账.校验归档PDF(合并.read_bytes()), 3)
+
+            记录 = 历史[新目录][首次["原件清单"][0]["编号"]]
+            越界 = 根 / Path(记录["文件"]).name
+            越界.write_bytes(Path(记录["文件"]).read_bytes())
+            记录["文件"] = str(越界)
+            失败 = 查账.下载凭证影像(浏览, 任务, 根, 历史[新目录])
+            self.assertIn("失败", 失败["原件清单"][0])
+            self.assertEqual(浏览.下载, [])
 
     def test_归档回单条目查文件失败时保留序号供续跑(self):
         from 星瀚查账 import 下载归档回单, 记入附件历史

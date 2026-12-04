@@ -22,7 +22,7 @@ from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
 
-from 归档凭证附件 import 文件名字段, 归档
+from 归档凭证附件 import 两位正数, 文件名字段, 归档
 
 
 功能 = {
@@ -565,9 +565,19 @@ def 验证影像原件(内容, *, 允许办公文档=False):
     raise ValueError(提示) from None
 
 
+def 凭证字号(范围):
+    return 文件名字段(范围["凭证类型"] + 范围["凭证号"].removesuffix("号") + "号")
+
+
 def 凭证归档目录(目录, 范围):
-    凭证 = 文件名字段(范围["凭证类型"] + 范围["凭证号"].removesuffix("号") + "号")
-    目标 = 目录 / 文件名字段(范围["组织"]) / 范围["期间"] / 文件名字段(范围["账簿"]) / 凭证
+    年份, 期数 = 范围["期间"].removesuffix("期").split("年")
+    期间 = f"{年份}年{两位正数(期数, '会计期间')}期"
+    凭证 = 凭证字号(范围)
+    if 范围.get("文件名含账簿") is True:
+        名称 = f"{期间}_{文件名字段(范围['账簿'])}_{凭证}"
+    else:
+        名称 = f"{期间}{凭证}"
+    目标 = 目录 / 文件名字段(范围["组织"]) / 名称
     if not 目标.resolve().is_relative_to(目录.resolve()):
         raise ValueError("凭证归档目录须位于本次输出位置内")
     return 目标
@@ -580,11 +590,13 @@ def 记入附件历史(历史, 清单):
             历史[键] = 项
 
 
-def 核对影像历史文件(目录, 记录):
+def 核对附件历史文件(输出目录, 范围, 目录, 记录):
     文件 = Path(记录["文件"])
-    if (文件.resolve().parent != 目录.resolve() or not 文件.is_file() or
-            sha256(文件.read_bytes()).hexdigest() != 记录["摘要"]):
-        raise ValueError("已登记的影像文件不再与清单一致，保留现有文件")
+    父目录 = 文件.resolve().parent
+    旧目录 = (目录.parent / 范围["期间"] / 文件名字段(范围["账簿"]) / 凭证字号(范围)).resolve()
+    if (not 父目录.is_relative_to(输出目录.resolve()) or 父目录 not in (目录.resolve(), 旧目录)
+            or not 文件.is_file() or sha256(文件.read_bytes()).hexdigest() != 记录["摘要"]):
+        raise ValueError("已登记的附件文件不再与清单一致，保留现有文件")
 
 
 def 下载凭证影像(浏览, 任务, 输出目录, 历史):
@@ -597,8 +609,8 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
     文件组 = 浏览.等待辅助("凭证影像", "列影像文件", 地址=地址)["文件"]
     目录 = 凭证归档目录(输出目录, 任务)
     年份, 期间 = 任务["期间"].removesuffix("期").split("年")
-    归档字段 = (目录, 任务["组织"], 年份, 期间, 目录.name)
-    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") else None
+    归档字段 = (目录, 任务["组织"], 年份, 期间, 凭证字号(任务))
+    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     下一个 = max((项.get("序号", 0) for 项 in 历史.values()), default=0) + 1
     清单 = []
     for 项 in 文件组:
@@ -609,7 +621,7 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
         记录 = {"来源": "凭证影像", "原名": 项["原名"], "序号": 序号, "编号": 键}
         try:
             if 已登记.get("文件"):
-                核对影像历史文件(目录, 已登记)
+                核对附件历史文件(输出目录, 任务, 目录, 已登记)
                 记录.update(已登记, 复用=True)
             else:
                 大小 = 浏览.等待辅助("凭证影像", "下载影像", 文件ID=项["文件ID"], 超时=90)["大小"]
@@ -649,11 +661,12 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
             来源摘要 = [项["摘要"] for 项 in 可合并]
             已登记 = 历史.get(键, {})
             if 已登记.get("文件"):
-                核对影像历史文件(目录, 已登记)
+                核对附件历史文件(输出目录, 任务, 目录, 已登记)
                 if 已登记.get("来源摘要") != 来源摘要:
                     raise ValueError("本次原件与已登记的合并阅读件来源不一致")
                 合并.update(已登记, 复用=True)
             else:
+                目录.mkdir(parents=True, exist_ok=True)
                 with TemporaryDirectory(dir=目录) as 暂存目录:
                     暂存 = 归档(暂存目录, *归档字段[1:], "合并", [项["文件"] for 项 in 可合并], 账簿=账簿)
                     内容 = 暂存.read_bytes()
@@ -681,7 +694,8 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
         return {"专用结果": "该凭证的归档清单没有银行回单", "原件清单": []}
     目录 = 凭证归档目录(输出目录, 任务)
     年份, 期间 = 任务["期间"].removesuffix("期").split("年")
-    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") else None
+    凭证 = 凭证字号(任务)
+    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     下一个 = max((项.get("序号", 0) for 项 in 历史.values()), default=0) + 1
     文件序号 = {项["序号"] for 项 in 历史.values() if "原名" in 项 and "序号" in 项}
     清单 = []
@@ -709,10 +723,7 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
                   "序号": 序号, "编号": 键, "条目编号": 条目键}
             try:
                 if 已登记.get("文件"):
-                    成果 = Path(已登记["文件"])
-                    if (成果.parent.resolve() != 目录.resolve() or not 成果.is_file()
-                            or sha256(成果.read_bytes()).hexdigest() != 已登记["摘要"]):
-                        raise ValueError("已登记的回单文件不再与归档清单一致")
+                    核对附件历史文件(输出目录, 任务, 目录, 已登记)
                     清单.append({**记录, **已登记, "复用": True})
                     continue
                 大小 = 浏览.等待归档("下载回单", 序号=附件["序号"])["大小"]
@@ -726,7 +737,7 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
                 with TemporaryDirectory() as 暂存目录:
                     暂存 = Path(暂存目录) / "银行回单.pdf"
                     暂存.write_bytes(内容)
-                    文件 = 归档(目录, 任务["组织"], 年份, 期间, 目录.name, str(序号), [暂存], 账簿=账簿)
+                    文件 = 归档(目录, 任务["组织"], 年份, 期间, 凭证, str(序号), [暂存], 账簿=账簿)
                 记录.update(文件=str(文件.resolve()), 页数=页数, 摘要=sha256(内容).hexdigest())
             except FileExistsError:
                 记录["失败"] = "已有同名回单文件，需核对清单"
@@ -791,7 +802,8 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
         return {"专用结果": "该凭证无关联发票", "票面清单": []}
     目录 = 凭证归档目录(输出目录, 任务)
     年份, 期间 = 任务["期间"].removesuffix("期").split("年")
-    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") else None
+    凭证 = 凭证字号(任务)
+    账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     清单 = []
     for 号码 in 票号:
         识别 = sha256(("发票票面:" + 号码).encode()).hexdigest()
@@ -799,10 +811,7 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
         try:
             已存 = 历史.get(识别)
             if 已存 and 已存.get("文件"):
-                文件 = Path(已存["文件"])
-                if (文件.parent.resolve() != 目录.resolve() or not 文件.is_file()
-                        or sha256(文件.read_bytes()).hexdigest() != 已存["摘要"]):
-                    raise ValueError("已登记的发票票面文件不再与清单一致")
+                核对附件历史文件(输出目录, 任务, 目录, 已存)
                 清单.append({**已存, "复用": True})
                 continue
             try:
@@ -818,7 +827,7 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
                             校验归档PDF(源.read_bytes())
                         源文件 = [源]
                         来源 = "网页票面 PDF" if 源.suffix == ".pdf" else "票面图片合成"
-                    文件 = 归档(目录, 任务["组织"], 年份, 期间, 目录.name, "发票票面", 源文件, 账簿=账簿, 发票号=号码)
+                    文件 = 归档(目录, 任务["组织"], 年份, 期间, 凭证, "发票票面", 源文件, 账簿=账簿, 发票号=号码)
                 内容 = 文件.read_bytes()
                 条目.update(文件=str(文件.resolve()), 页数=校验归档PDF(内容),
                           摘要=sha256(内容).hexdigest(), 来源=来源)

@@ -10,6 +10,32 @@ from pypdf import PdfReader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from 归档凭证附件 import 归档
+from 星瀚查账 import 凭证归档目录
+
+
+class 凭证目录测试(unittest.TestCase):
+    范围 = {"组织": "示例公司", "账簿": "示例账簿", "凭证类型": "记字", "凭证号": "900001号"}
+
+    def test_默认扁平目录的期间为两位(self):
+        根 = Path("示例输出")
+        for 期间, 名称 in (("2026年1期", "2026年01期记字900001号"),
+                       ("2026年10期", "2026年10期记字900001号")):
+            with self.subTest(期间=期间):
+                范围 = {**self.范围, "期间": 期间}
+                self.assertEqual(凭证归档目录(根, 范围), 根 / "示例公司" / 名称)
+                self.assertEqual(凭证归档目录(根, {**范围, "文件名含账簿": False}),
+                                 根 / "示例公司" / 名称)
+
+    def test_开启账簿时凭证目录可区分(self):
+        根 = Path("示例输出")
+        范围 = {**self.范围, "期间": "2026年1期", "文件名含账簿": True}
+        self.assertEqual(凭证归档目录(根, 范围), 根 / "示例公司" / "2026年01期_示例账簿_记字900001号")
+        范围["账簿"] = "示例/调整账簿"
+        self.assertEqual(凭证归档目录(根, 范围), 根 / "示例公司" / "2026年01期_示例／调整账簿_记字900001号")
+
+    def test_归档目录禁止越界(self):
+        with self.assertRaisesRegex(ValueError, "输出位置"):
+            凭证归档目录(Path("示例输出"), {**self.范围, "组织": "..", "期间": "2026年1期"})
 
 
 class 凭证附件测试(unittest.TestCase):

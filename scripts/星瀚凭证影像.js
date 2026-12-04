@@ -1,4 +1,8 @@
 async function (动作, 参数) {
+    const 是过渡页 = href => !href || href === "about:blank" ||
+        /^chrome-extension:\/\/[^/]+\/idle\.html(?:[?#]|$)/i.test(href) ||
+        /^(?:edge|chrome):\/\/newtab\/?$/i.test(href);
+    if (是过渡页(location.href)) return null;
     const 当前页 = new URL(location.href);
     const 错误 = 信息 => ({错误: 信息});
     const 完成 = 信息 => ({完成: true, ...信息});
@@ -26,7 +30,7 @@ async function (动作, 参数) {
 
     if (动作 === "查影像链接") {
         if (当前页.pathname !== "/ierp/index.html" || 当前页.searchParams.get("billFormId") !== "gl_voucher") {
-            return 错误("影像查询必须从已选定的凭证列表进入");
+            return 错误("后台页面身份不符，影像查询必须从已选定的凭证列表进入");
         }
         if (window.__星瀚影像链接) return window.__星瀚影像链接.结果;
         const 接口 = window.__星瀚页面接口;
@@ -95,8 +99,7 @@ async function (动作, 参数) {
         return 状态.结果;
     }
 
-    if (当前页.href === "about:blank") return null;
-    if (!影像入口(当前页.href)) return 错误("当前标签与凭证影像查看页不符，请检查登录或影像访问权限");
+    if (!影像入口(当前页.href)) return 错误("后台页面身份不符，请检查登录或影像访问权限");
     const 同一影像页 = 地址 => {
         const u = 影像入口(地址);
         return u?.origin === 当前页.origin && 取入口码(u) === 取入口码(当前页);

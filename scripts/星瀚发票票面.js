@@ -1,4 +1,8 @@
 async function (动作, 参数) {
+    const 是过渡页 = href => !href || href === "about:blank" ||
+        /^chrome-extension:\/\/[^/]+\/idle\.html(?:[?#]|$)/i.test(href) ||
+        /^(?:edge|chrome):\/\/newtab\/?$/i.test(href);
+    if (是过渡页(location.href)) return null;
     const 可见 = e => Boolean(e?.getClientRects().length && getComputedStyle(e).visibility === "visible");
     const 文字 = e => (e?.innerText || "").trim();
     const 完成 = 数据 => ({完成: true, ...数据});
@@ -10,10 +14,9 @@ async function (动作, 参数) {
         const u = new URL(v);
         return !u.username && !u.password && /^\/rpa\/free\/preview\/.+/i.test(u.pathname);
     };
-    if (location.href === "about:blank") return null;
     if (动作 === "下载票面") {
         if (!票面地址(location.href) || 当前.href !== new URL(参数.地址).href) {
-            return 错误("后台标签与当前发票票面地址不符");
+            return 错误("后台页面身份不符，后台标签与当前发票票面地址不符");
         }
         try {
             const r = await fetch(当前.href, {credentials: "same-origin", redirect: "error",
@@ -38,7 +41,7 @@ async function (动作, 参数) {
         return {内容: btoa(s)};
     }
     if (当前.pathname !== "/ierp/index.html" || 当前.searchParams.get("billFormId") !== "gl_voucher") {
-        return 错误("发票查询须在当前已选凭证的列表页执行");
+        return 错误("后台页面身份不符，发票查询须在当前已选凭证的列表页执行");
     }
     function 查找(值, 判断, 结果 = []) {
         if (!值 || typeof 值 !== "object") return 结果;
@@ -137,7 +140,7 @@ async function (动作, 参数) {
                 const d = await r.clone().json();
                 if (f === "gl_voucher" && ["viewinvoice", "entryRowClick"].includes(ac)) {
                     const 提示 = JSON.stringify(d);
-                    if (/没有关联的发票|没有关联发票|未关联发票|无关联发票/.test(提示)) 状态.无关联 = true;
+                    if (/没有关联的发票|没有关联发票|未关联发票|无关联发票|未获取到有效发票信息|没有获取到有效发票信息|无有效发票信息/.test(提示)) 状态.无关联 = true;
                     if (/无访问权限|没有权限/.test(提示)) 状态.错误 = "当前账号无权读取此凭证的关联发票";
                 }
                 if (f === "sim_vatinvoice" && ["loadData", "setPageIndex"].includes(ac)) {

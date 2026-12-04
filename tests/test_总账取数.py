@@ -267,6 +267,221 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         self.assertEqual((浏览.页, 浏览.当前页面, 浏览.接口页, 浏览.已安装动作, 浏览.已装辅助),
                          (None, None, None, False, {}))
 
+    def test_后台环境变量防呆与切页先关旧页(self):
+        from subprocess import CompletedProcess
+        from 星瀚查账 import 会话
+
+        with patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]):
+            浏览 = 会话("https://example.invalid/ierp/", "样本配置")
+        标签 = []
+        环境组 = []
+        def 子进程(命令, *, capture_output, encoding, timeout, env):
+            self.assertIn("--window", 命令)
+            self.assertEqual(命令[命令.index("--window") + 1], "background")
+            末段 = 命令[命令.index("--window") + 2:]
+            环境组.append((末段[0], (env or {}).get("OPENCLI_WINDOW"), (env or {}).get("OPENCLI_CLOSE_OWNED_TAB")))
+            if 末段[0] == "tab":
+                标签.append(末段[-1])
+                数据 = {"page": "样本页" + str(len(环境组))}
+            elif 末段[0] == "close":
+                标签.clear()
+                数据 = None
+            else:
+                数据 = "visible"
+            return CompletedProcess(命令, 0, json.dumps({"ok": True, "data": 数据}), "")
+
+        with (patch.dict(os.environ, {"OPENCLI_WINDOW": "foreground"}),
+              patch("星瀚查账.run", side_effect=子进程)):
+            os.environ.pop("OPENCLI_CLOSE_OWNED_TAB", None)
+            浏览.打开("gl_voucher", "列表")
+            旧页 = 浏览.页
+            浏览.打开("gl_voucher", "列表")
+            self.assertEqual(浏览.页, 旧页)
+            self.assertEqual(浏览.浏览器("eval", "--tab", 旧页, "document.visibilityState"), "visible")
+            浏览.打开("gl_rpt_subledger", "报表")
+            self.assertNotEqual(浏览.页, 旧页)
+            self.assertEqual(标签, ["https://example.invalid/ierp/index.html?formId=gl_rpt_subledger"])
+        self.assertEqual(环境组, [
+            ("tab", "background", None), ("eval", "background", None),
+            ("close", "background", "1"), ("tab", "background", None),
+        ])
+
+    def test_规划多余技能清理白名单与阈值边界(self):
+        import 星瀚查账
+
+        self.assertTrue(hasattr(星瀚查账, "规划多余技能清理"), "目前没有技能页超限规划")
+        规划 = 星瀚查账.规划多余技能清理
+        入口 = "https://example.invalid/ierp/"
+        业务页 = 入口 + "index.html?formId=gl_voucher"
+        普通页 = "https://personal.example.invalid/"
+        组列表 = [{"id": 9, "title": "opENcli Browser"}, {"id": 8, "title": "工作"}]
+        技能页 = [{"id": i, "url": 业务页} for i in range(1, 19)] + [
+            {"id": 19, "url": "https://other.invalid/imgsys-web/third/imgapprove/?userKey=sample"},
+            {"id": 20, "url": "https://other.invalid/rpa/free/preview/sample"},
+        ]
+        self.assertEqual(规划([{"id": 1, "tabs": 技能页}], 组列表, 入口),
+                         {"触发": False, "技能窗口数": 1, "技能标签数": 20, "待关窗口": [], "待关标签": []})
+
+        容器 = {"id": 21, "url": "chrome-extension://sample/idle.html#sample", "groupId": 9}
+        备用容器 = {"id": 22, "url": "chrome-extension://sample/idle.html?sample", "groupId": 9}
+        个人窗 = {"id": 90, "tabs": [
+            {"id": 70, "url": 普通页}, {"id": 71, "url": "about:blank", "groupId": 9},
+            {"id": 72, "url": "https://other.invalid/ierp/"},
+            {"id": 73, "url": "https://other.invalid/imgsys-web/third/imgapprove-other"},
+            {"id": 74, "url": "edge://newtab/"},
+            {"id": 75, "url": 业务页, "pendingUrl": 普通页},
+            {"id": 76, "url": "chrome-extension://sample/idle.html#mixed", "groupId": 9},
+        ]}
+        结果 = 规划([{"id": 1, "tabs": [*技能页, 容器, 备用容器]}, 个人窗], 组列表, 入口)
+        self.assertTrue(结果["触发"])
+        self.assertEqual((结果["技能标签数"], 结果["技能窗口数"]), (23, 1))
+        self.assertEqual(结果["待关窗口"], [])
+        self.assertCountEqual(结果["待关标签"], [*range(1, 21), 22, 76])
+
+        独立窗 = [{"id": i, "tabs": [{"id": i, "url": 业务页}]} for i in range(1, 22)]
+        个人空窗 = {"id": 91, "tabs": [{"id": 91, "url": "about:blank", "groupId": 8}]}
+        混合窗 = {"id": 92, "tabs": [
+            {"id": 93, "url": 普通页}, {"id": 94, "url": 业务页}, {"id": 95, "url": "about:blank"},
+        ]}
+        结果 = 规划([*独立窗, 个人窗, 个人空窗, 混合窗], 组列表, 入口)
+        self.assertTrue(结果["触发"])
+        self.assertEqual((结果["技能标签数"], 结果["技能窗口数"]), (23, 21))
+        self.assertCountEqual(结果["待关窗口"], range(1, 22))
+        self.assertEqual(结果["待关标签"], [94])
+
+    def test_清理多余技能窗口容错与受保护资源跳过(self):
+        from subprocess import CompletedProcess
+        from 星瀚查账 import 会话
+
+        self.assertTrue(hasattr(会话, "清理多余技能窗口"), "目前没有窗口清理入口")
+        入口 = "https://example.invalid/ierp/"
+        with patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]):
+            浏览 = 会话(入口, "样本配置")
+        支持业务页 = 入口 + "index.html?formId=gl_voucher"
+        窗口 = {
+            1: [{"id": 11, "url": 支持业务页}],
+            2: [{"id": 21, "url": "https://personal.example.invalid/"},
+                {"id": 22, "url": 支持业务页}, {"id": 23, "url": 支持业务页}],
+            3: [{"id": 31, "url": 支持业务页}, {"id": 32, "url": "about:blank"}],
+        }
+        调用 = []
+        活跃标签 = 22
+        活跃窗口 = 3
+        def 原生子进程(命令, *, capture_output, encoding, timeout, env):
+            self.assertEqual(命令[:3], ["样本OpenCLI", "--profile", "样本配置"])
+            self.assertNotIn("--session", 命令)
+            self.assertEqual(env["OPENCLI_WINDOW"], "background")
+            位置 = 命令.index("call")
+            self.assertEqual(命令[位置 - 1], "chrome")
+            方法, 原参数 = 命令[位置 + 1:]
+            参数 = json.loads(原参数)
+            调用.append((方法, 参数))
+            数据, 错误码 = None, None
+            if 方法 == "windows.getAll":
+                self.assertEqual(参数, [{"populate": True}])
+                数据 = [{"id": i, "tabs": 列表} for i, 列表 in 窗口.items()]
+            elif 方法 == "tabGroups.query":
+                self.assertEqual(参数, [{}])
+                数据 = 标签组数据
+            elif 方法 == "windows.remove":
+                if 参数[0] == 活跃窗口:
+                    错误码 = "managed_resource_conflict"
+                else:
+                    窗口.pop(参数[0])
+            elif 方法 == "tabs.remove":
+                标签 = 参数[0] if isinstance(参数[0], list) else 参数
+                if 活跃标签 in 标签:
+                    错误码 = "managed_resource_conflict"
+                else:
+                    for 列表 in 窗口.values():
+                        列表[:] = [项 for 项 in 列表 if 项["id"] not in 标签]
+            else:
+                self.fail(f"未预期的原生操作 {方法}")
+            结果 = {"ok": False, "error": {"code": 错误码}} if 错误码 else {"ok": True, "data": 数据}
+            return CompletedProcess(命令, int(bool(错误码)), json.dumps(结果), "")
+
+        标签组数据 = None
+        with patch("星瀚查账.run", side_effect=原生子进程):
+            self.assertFalse(浏览.清理多余技能窗口(阈值=3)["触发"])
+        self.assertEqual(set(窗口), {1, 2, 3})
+        调用.clear()
+        标签组数据 = []
+        with patch("星瀚查账.run", side_effect=原生子进程):
+            浏览.清理多余技能窗口(阈值=3)
+        self.assertEqual({i: [页["id"] for 页 in 列表] for i, 列表 in 窗口.items()}, {2: [21, 22], 3: [31, 32]})
+        self.assertEqual(调用[:5], [
+            ("windows.getAll", [{"populate": True}]), ("tabGroups.query", [{}]),
+            ("windows.remove", [1]), ("windows.remove", [3]), ("tabs.remove", [[22, 23]]),
+        ])
+        self.assertEqual(调用[5:], [("tabs.remove", [22]), ("tabs.remove", [23])])
+        # 批量关页遇到单个已消失标签（tab_gone）时，也应降级逐个清理其余泄漏标签。
+        窗口.clear()
+        窗口[2] = [{"id": 21, "url": "https://personal.example.invalid/"},
+                   {"id": 24, "url": 支持业务页}, {"id": 25, "url": 支持业务页}, {"id": 26, "url": 支持业务页}]
+        调用.clear()
+        def 已消失标签子进程(命令, *, capture_output, encoding, timeout, env):
+            位置 = 命令.index("call")
+            方法, 原参数 = 命令[位置 + 1:]
+            参数 = json.loads(原参数)
+            调用.append((方法, 参数))
+            if 方法 == "windows.getAll":
+                数据, 错误码 = [{"id": i, "tabs": 列表} for i, 列表 in 窗口.items()], None
+            elif 方法 == "tabGroups.query":
+                数据, 错误码 = [], None
+            elif 方法 == "tabs.remove":
+                标签 = 参数[0] if isinstance(参数[0], list) else 参数
+                if 24 in 标签:
+                    数据, 错误码 = None, "tab_gone"
+                else:
+                    for 列表 in 窗口.values():
+                        列表[:] = [项 for 项 in 列表 if 项["id"] not in 标签]
+                    数据, 错误码 = None, None
+            else:
+                self.fail(f"未预期的原生操作 {方法}")
+            结果 = {"ok": False, "error": {"code": 错误码}} if 错误码 else {"ok": True, "data": 数据}
+            return CompletedProcess(命令, int(bool(错误码)), json.dumps(结果), "")
+        with patch("星瀚查账.run", side_effect=已消失标签子进程):
+            浏览.清理多余技能窗口(阈值=2)
+        self.assertEqual([页["id"] for 页 in 窗口[2]], [21, 24])
+        self.assertEqual(调用[2:], [("tabs.remove", [[24, 25, 26]]), ("tabs.remove", [24]), ("tabs.remove", [25]), ("tabs.remove", [26])])
+        with patch("星瀚查账.run", side_effect=OSError("样本连接断开")):
+            self.assertFalse(浏览.清理多余技能窗口()["触发"])
+
+    def test_批量任务开始前和每项关页后检查技能窗口(self):
+        from subprocess import CompletedProcess
+        from 星瀚查账 import main
+
+        操作 = []
+        def 子进程(命令, **参数):
+            if 命令[-1] == "close":
+                操作.append("关闭任务页")
+                return CompletedProcess(命令, 0, '{"ok": true, "data": null}', "")
+            self.assertEqual(命令[-2], "windows.getAll")
+            操作.append("检查窗口")
+            raise OSError("样本连接断开")
+
+        def 执行(浏览, 任务, *参数):
+            操作.append(任务["组织"])
+            浏览.页 = "样本页"
+            if 任务["组织"] == "样本甲":
+                raise ValueError("样本业务失败")
+            return {"专用结果": "样本业务完成"}
+
+        with TemporaryDirectory() as 目录:
+            路径 = Path(目录)
+            清单 = 路径 / "样本任务.json"
+            清单.write_text(json.dumps([
+                {"功能": "科目余额表", "组织": 组织, "期间": "1999年3期"} for 组织 in ("样本甲", "样本乙")
+            ], ensure_ascii=False), encoding="utf-8")
+            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--任务", str(清单), "--输出目录", 目录]
+            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"),
+                  patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]),
+                  patch("星瀚查账.run", side_effect=子进程), patch("星瀚查账.执行一项", side_effect=执行)):
+                self.assertEqual(main(), 1)
+            结果 = [json.loads(行) for 行 in (路径 / "星瀚任务清单.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([结果[0]["失败"], 结果[1]["结果"]], ["样本业务失败", "样本业务完成"])
+        self.assertEqual(操作, ["检查窗口", "样本甲", "关闭任务页", "检查窗口", "样本乙", "关闭任务页", "检查窗口"])
+
     def test_加载任务进度忽略空行并读取有效记录(self):
         import 星瀚查账
         with TemporaryDirectory() as 临时目录:
@@ -542,6 +757,208 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                         capture_output=True, encoding="utf-8", timeout=10)
                 self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_技能文档不含最小化启动误导并写明后台窗口规范(self):
+        import re
+
+        文档 = (脚本目录.parent / "SKILL.md").read_text(encoding="utf-8")
+        后台段 = 文档.split("## 助手先准备 OpenCLI 和浏览器", 1)[1].split("## 从首页进入总账", 1)[0]
+        for 禁用项 in ("--start-minimized", "-WindowStyle Hidden"):
+            with self.subTest(禁用项=禁用项):
+                self.assertNotIn(禁用项.lower(), 文档.lower(), f"文档仍写有 {禁用项}")
+        命令组 = re.findall(r"\x60(opencli browser [^\x60\n]+)\x60", 后台段)
+        self.assertTrue(命令组)
+        for 命令 in 命令组:
+            self.assertIn("--window background", 命令)
+            self.assertNotRegex(命令, r"(?:^|\s)focus(?:\s|$)")
+        for 约束 in [r"OPENCLI_WINDOW=background", r"普通窗口.*最小化.*hidden", r"严禁.*focus",
+                   r"超过\s*20.*清理", r"用户个人网页.*保留", r"两种.*人工", r"验证码", r"hidden.*挂起"]:
+            with self.subTest(约束=约束):
+                self.assertRegex(后台段, 约束)
+
+    def test_各前端等待过渡页且立即拒绝登录页或错表单(self):
+        self.运行前端测试(r"""
+const 准备 = 加载('星瀚后台取数');
+const 调用组 = [
+    () => 加载('星瀚归档原件')('列回单', {}),
+    () => 加载('星瀚发票票面')('下载票面', {地址: 'https://example.invalid/rpa/free/preview/sample'}),
+    () => 加载('星瀚凭证影像')('列影像文件', {地址: 'https://example.invalid/imgsys-web/third/imgapprove/?userKey=sample'}),
+];
+const 读取 = async (href, 未就绪) => {
+    location = href ? new URL(href) : {href};
+    const 结果 = 准备({动作: '准备', 标识: 'gl_voucher'});
+    assert.equal(结果.未就绪, 未就绪, href);
+    if (!未就绪) assert.match(结果.错误, /后台页面身份不符/);
+    for (const 调用 of 调用组) {
+        const 结果 = await 调用();
+        if (未就绪) assert.equal(结果, null, href);
+        else assert.match(结果?.错误 || '', /后台页面身份不符/, href);
+    }
+};
+for (const href of ['about:blank', 'chrome-extension://sample/idle.html?mode=background#sample',
+    'edge://newtab/', 'chrome://newtab/', '']) await 读取(href, true);
+for (const href of ['https://example.invalid/uc/login', 'https://example.invalid/ierp/index.html?formId=wrong',
+    'https://example.invalid/idle.html', 'chrome-extension://sample/idle.html-other']) await 读取(href, false);
+""")
+
+    def test_页面接口不缓存过渡页且跳转后重新安装(self):
+        from 星瀚查账 import 会话
+
+        with patch("星瀚查账.启动命令", return_value=[]):
+            浏览 = 会话("https://example.invalid/ierp/", None)
+        浏览.页 = "tab-sample"
+        表达式 = []
+
+        def 执行注入(动作, 选项, 标签, 代码):
+            self.assertEqual((动作, 选项, 标签), ("eval", "--tab", "tab-sample"))
+            表达式.append(代码)
+            前置 = f"const window = {{}}, location = {{href: {json.dumps(地址)}}};\n"
+            脚本 = 前置 + f"console.log(JSON.stringify([{代码}, typeof window.__星瀚页面接口]));"
+            进程 = run([Node, "-"], input=脚本, capture_output=True, encoding="utf-8", timeout=10)
+            self.assertEqual(进程.returncode, 0, 进程.stderr)
+            返回, 类型 = json.loads(进程.stdout)
+            self.assertEqual(类型, "object")
+            return 返回
+
+        with patch.object(浏览, "浏览器", side_effect=执行注入):
+            for 地址 in ("about:blank", "chrome-extension://sample/idle.html#sample",
+                       "edge://newtab/", "chrome://newtab/", ""):
+                浏览.页面接口()
+                self.assertIsNone(浏览.接口页, 地址)
+            地址 = "https://example.invalid/ierp/index.html?billFormId=gl_voucher"
+            浏览.页面接口()
+            self.assertEqual(浏览.接口页, "tab-sample")
+            浏览.页面接口()
+        self.assertEqual(len(表达式), 6)
+
+    def test_归档回单下载重试与PDF字节兜底(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚归档原件');
+location = new URL('https://example.invalid/ierp/?formId=eafc_voucher_details&eafcdetailviewId=sample');
+const 地址 = '/ierp/attachment/download.do?path=%2Fsample';
+window.__星瀚归档原件 = {树: [], 文件: [{fileName: '样本.pdf', downloadUrl: 地址}]};
+const PDF = '%PDF-1.4\n样本';
+const 附件头 = {'content-disposition': 'attachment; filename=sample.pdf'};
+const HTML头 = {'content-type': 'text/html'};
+for (const [响应组, 错误, 内容] of [
+    [[new Response('异常', {status: 500}), new Response('附件字节', {headers: 附件头})], null, '附件字节'],
+    [[new DOMException('超时', 'TimeoutError'), new Response(PDF)], null, PDF],
+    [[new Response('', {headers: 附件头}), new Response(PDF, {status: 206}), new Response(PDF)], null, PDF],
+    [Array.from({length: 3}, () => new Response('<html>样本</html>', {headers: HTML头})), /HTTP 200.*text\/html/],
+    [Array.from({length: 3}, () => new Response('异常', {status: 503, headers: HTML头})), /HTTP 503.*text\/html/],
+    [Array.from({length: 3}, () => new DOMException('超时', 'TimeoutError')), /超时/],
+]) {
+    let 次数 = 0;
+    global.fetch = async (url, 配置) => {
+        assert.equal(url, new URL(地址, location.href).href);
+        assert.equal(配置.credentials, 'same-origin');
+        assert.equal(配置.redirect, 'error');
+        const 响应 = 响应组[次数++];
+        if (响应 instanceof Error) throw 响应;
+        return 响应;
+    };
+    const 结果 = await 动作('下载回单', {序号: 0, 重试间隔: [0, 0]});
+    assert.equal(次数, 响应组.length, JSON.stringify(结果));
+    const 读取 = await 动作('读取原件', {起点: 0});
+    if (错误) {
+        assert.match(结果.错误, 错误);
+        assert.match(读取.错误, /尚未下载/);
+    } else {
+        assert.deepEqual(结果, {完成: true, 大小: Buffer.byteLength(内容)});
+        assert.equal(Buffer.from(读取.内容, 'base64').toString(), 内容);
+    }
+}
+window.__星瀚归档原件.文件[0].downloadUrl = 'https://other.invalid' + 地址;
+global.fetch = async () => assert.fail('跨源链接不能发送请求');
+assert.match((await 动作('下载回单', {序号: 0})).错误, /同站/);
+""")
+
+    def test_回单树隐藏态精确展开并读取对应文件(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚归档原件');
+location = new URL('https://example.invalid/ierp/?formId=eafc_voucher_details&eafcdetailviewId=sample');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+const 组名 = '凭证-回单 (1)', 名称 = '样本回单', 编号 = 'sample';
+const 接口 = ac => '/ierp/form/batchInvokeAction.do?f=eafc_voucher_details&ac=' + ac;
+let 请求, 展开 = false;
+const 刷新 = 节点('刷新', {getAttribute: () => 'refresh', __reactFiberSample: {memoizedProps: {model: {key: 'refresh'},
+    onClick() { 请求 = fetch(接口('refresh')); }}}});
+const 箭头 = 节点('', {__reactPropsSample: {onClick() { 展开 = true; }}});
+const 文本 = (名称, 属性) => 节点(名称, {getClientRects: () => [], ...属性});
+const 分组 = 文本(组名, {closest: () => ({querySelector: () => 箭头})});
+const 条目 = 文本(名称, {__reactFiberSample: {memoizedProps: {nodeid: 编号, onExpand() {},
+    onClick() { 请求 = fetch(接口('treeNodeClick')); }}}});
+const 无效组件 = {nodeid: 'wrong', onExpand() {}, onClick() { assert.fail('点到了无效节点'); }};
+const 干扰项 = [
+    文本(名称, {style: {display: 'none'}, __reactPropsSample: 无效组件}),
+    文本(名称, {style: {visibility: 'hidden'}, __reactPropsSample: 无效组件}),
+    文本(名称 + '后缀', {__reactPropsSample: 无效组件}),
+];
+global.getComputedStyle = e => ({display: 'block', visibility: 'visible', ...e.style});
+document = {visibilityState: 'visible', querySelectorAll: s => {
+    if (s === '.kd-cq-toolbar-item') return [刷新];
+    assert.equal(s, '.kd-cq-tree-treenode-text');
+    return 展开 ? [分组, ...干扰项, 条目] : [分组, ...干扰项];
+}};
+global.fetch = async url => new Response(JSON.stringify(url === 接口('refresh') ?
+    {key: 'eafc_treeviewap', args: [[{text: 组名, children: [{text: 名称, data: {pkId: 编号}}]}]]} :
+    [{fileName: '样本.pdf', downloadUrl: '/ierp/attachment/download.do?path=%2Fsample'}]));
+assert.equal(await 动作('列回单', {}), null);
+await 请求;
+assert.deepEqual(await 动作('列回单', {}), {完成: true, 条目: [{编号, 名称, 分组: 组名}]});
+assert.equal(await 动作('查回单文件', {编号}), null);
+assert.equal(展开, false);
+document.visibilityState = 'hidden';
+assert.equal(await 动作('查回单文件', {编号}), null);
+assert.equal(展开, true);
+assert.equal(await 动作('查回单文件', {编号}), null);
+await 请求;
+assert.deepEqual(await 动作('查回单文件', {编号}), {完成: true, 文件: [{序号: 0, 原名: '样本.pdf'}]});
+""")
+
+    def test_等待超时遇到hidden追加窗口提示(self):
+        from 星瀚查账 import 会话
+
+        with patch("星瀚查账.启动命令", return_value=[]):
+            浏览 = 会话("https://example.invalid/ierp/", None)
+        浏览.页 = "tab-sample"
+        for 等待, 动作, 基本文案 in [
+            (浏览.等待, ("准备",), "网页没有确认完成「准备」"),
+            (浏览.等待辅助, ("归档原件", "查回单文件"), "金蝶归档原件页面未确认完成「查回单文件」"),
+        ]:
+            for 状态 in ("hidden", "visible", OSError("样本断开"), ValueError("样本超时"), RuntimeError("样本探测异常")):
+                with self.subTest(动作=动作, 状态=状态):
+                    def 探测(*参数, 超时):
+                        self.assertEqual(参数, ("eval", "--tab", "tab-sample", "document.visibilityState"))
+                        self.assertEqual(超时, 5)
+                        if isinstance(状态, Exception):
+                            raise 状态
+                        return 状态
+
+                    with patch("星瀚查账.monotonic", side_effect=[0, 200]), \
+                         patch.object(浏览, "浏览器", side_effect=探测) as 只读探测:
+                        with self.assertRaisesRegex(ValueError, 基本文案) as 错误:
+                            等待(*动作)
+                    if 状态 == "hidden":
+                        self.assertRegex(str(错误.exception), "最小化或被完全遮挡.*OpenCLI 后台窗口")
+                    else:
+                        self.assertEqual(str(错误.exception), 基本文案)
+                    self.assertEqual(只读探测.call_count, 1)
+
+    def test_回单下载主控给三次请求留足时间(self):
+        from 星瀚查账 import 会话
+
+        with patch("星瀚查账.启动命令", return_value=[]):
+            浏览 = 会话("https://example.invalid/ierp/", None)
+
+        def 模拟三次请求(类别, 动作, *, 超时, 序号):
+            self.assertEqual((类别, 动作, 序号), ("归档原件", "下载回单", 0))
+            if 超时 <= 3 * 25 + 1.3:
+                raise ValueError("未等完三次下载请求")
+            return {"完成": True, "大小": 12}
+
+        with patch.object(浏览, "辅助动作", side_effect=模拟三次请求):
+            self.assertEqual(浏览.等待归档("下载回单", 序号=0)["大小"], 12)
+
     def test_凭证影像入口按响应识别并移除弹窗(self):
         self.运行前端测试(r"""
 const 动作 = 加载('星瀚凭证影像');
@@ -766,6 +1183,21 @@ assert.deepEqual(发票('附件选中'), {完成: true});
 assert.deepEqual(发票('附件入口'), {完成: true});
 await 请求;
 assert.match(发票('附件结果')?.专用结果 || '', /报账发票视图.*开启保存票面/);
+const 结果组 = [];
+for (const 提示 of ['未获取到有效发票信息。', '没有获取到有效发票信息', '无有效发票信息',
+    '没有关联的发票', '没有关联发票', '未关联发票', '无关联发票', '没有权限', '发票查询中']) {
+    global.fetch = async 地址 => new Response(JSON.stringify(地址 === url('refresh') ? 首批 :
+        [{a: 'ShowNotificationMsg', p: {duration: 3500, type: 2, content: 提示}}]));
+    assert.deepEqual(发票('开始'), {完成: true});
+    await 请求;
+    for (const 步骤 of ['附件定位', '附件选中', '附件入口']) assert.deepEqual(发票(步骤), {完成: true});
+    await 请求;
+    结果组.push(发票('附件结果'));
+}
+assert.deepEqual(结果组, [
+    ...Array(7).fill({完成: true, 专用结果: '该凭证无关联发票'}),
+    {完成: true, 专用结果: '当前账号未取得该附件的访问权限'}, null,
+]);
 """)
 
     def test_凭证状态前端按集合重设(self):
@@ -1142,6 +1574,24 @@ delete window.__星瀚发票清单;
 assert.match((await 初次读取())?.错误 || '', /发票号码/);
 """)
 
+    def test_无发票新提示在保存票面模式立即完成(self):
+        self.运行报账发票前端测试(r"""
+工具.onClick = () => { 请求 = fetch('/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=viewinvoice'); };
+const 结果组 = [];
+for (const 提示 of ['未获取到有效发票信息。', '没有获取到有效发票信息', '无有效发票信息',
+    '没有关联的发票', '没有关联发票', '未关联发票', '无关联发票', '没有权限', '发票查询中']) {
+    delete window.__星瀚发票清单;
+    global.fetch = async () => new Response(JSON.stringify([
+        {a: 'ShowNotificationMsg', p: {duration: 3500, type: 2, content: 提示}},
+    ]));
+    结果组.push(await 初次读取());
+}
+assert.deepEqual(结果组, [
+    ...Array(7).fill({完成: true, 票号: []}),
+    {错误: '当前账号无权读取此凭证的关联发票'}, null,
+]);
+""")
+
     def test_报账发票拒绝跨源带凭据或路径不符的链接(self):
         self.运行报账发票前端测试(r"""
 for (const 链接 of ['https://other.invalid' + 地址, 'https://sample:sample@example.invalid' + 地址,
@@ -1178,4 +1628,54 @@ assert.deepEqual(动作({动作: '进度', 标识: 'gl_voucher', 类别: '列表
 const 提取 = 动作({动作: '结果', 标识: 'gl_voucher', 类别: '列表', 任务});
 assert.equal(提取.total, 0);
 assert.deepEqual(提取.rows, []);
+""")
+
+    def test_多选组织弹窗切换公司时先清空原已选项(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+let 已选公司 = ['旧样本公司'];
+const 组织输入 = 节点('', {type: 'text', value: '旧样本公司 ；'});
+const 组织控件 = 控件('核算组织', [组织输入]);
+const 目标勾选 = 节点('', {type: 'checkbox', checked: false});
+const 目标行 = 节点('目标样本公司', {
+    querySelectorAll: s => s === 'td' ? [节点('目标样本公司')] : [],
+    querySelector: s => s.includes('checkbox') ? 目标勾选 : null,
+});
+const 动作轨迹 = [];
+const 清空按钮 = 节点('清空', {__reactPropsSample: {onClick() {
+    动作轨迹.push('清空');
+    已选公司 = [];
+}}});
+const 确定按钮 = 节点('确定', {__reactPropsSample: {onClick() {
+    动作轨迹.push('确定');
+    组织输入.value = 已选公司.join(' ；') + (已选公司.length ? ' ；' : '');
+}}});
+const 弹窗 = 节点('', {
+    get innerText() { return `核算组织\n已选（ ${已选公司.length} ）\n清空\n确定`; },
+    querySelectorAll: s => ({
+        'tbody tr': [目标行],
+        'input': [],
+        'div,span,button,a': [清空按钮, 确定按钮],
+    }[s] || []),
+});
+window.__星瀚页面接口 = {
+    勾选行(行, 框) {
+        动作轨迹.push('勾选');
+        框.checked = true;
+        if (!已选公司.includes('目标样本公司')) 已选公司.push('目标样本公司');
+        return true;
+    },
+};
+window.__星瀚选择 = {字段: '组织', 值: '目标样本公司'};
+document = {querySelectorAll: s => ({
+    '.kd-cq-querypanel-compact-item': [组织控件],
+    '.kd-cq-bill-modal,.kd-cq-modal,[role=dialog]': [弹窗],
+}[s] || [])};
+const 参数 = {动作: '选择', 标识: 'gl_voucher', 类别: '列表', 字段: '组织', 值: '目标样本公司', 任务: {组织: '目标样本公司'}};
+let 结果 = null;
+for (let i = 0; i < 6 && !结果; i++) 结果 = 动作(参数);
+assert.deepEqual(结果, {完成: true});
+assert.deepEqual(动作轨迹, ['清空', '勾选', '确定']);
+assert.equal(组织输入.value, '目标样本公司 ；');
 """)

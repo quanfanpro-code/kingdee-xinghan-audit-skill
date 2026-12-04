@@ -234,6 +234,63 @@ def 启动命令():
     raise ValueError("未找到可以直接运行的 OpenCLI。先按技能说明连接并检查本机安装")
 
 
+最大技能标签窗口数 = 20
+
+
+def 规划多余技能清理(窗口列表, 标签组列表, 业务入口, *, 阈值=最大技能标签窗口数):
+    入口 = urlsplit(业务入口)
+    OpenCLI组 = {组["id"] for 组 in (标签组列表 or [])
+                 if isinstance(组, dict) and type(组.get("id")) is int and 组["id"] >= 0
+                 and "opencli" in str(组.get("title") or "").lower()}
+
+    def 标签类型(标签):
+        地址 = 标签.get("url")
+        if (type(标签.get("id")) is not int or 标签["id"] < 0 or not isinstance(地址, str)
+                or 标签.get("pendingUrl") not in (None, "", 地址)):
+            return None
+        if 地址 == "about:blank":
+            return "空白"
+        if re.match(r"chrome-extension://[^/]+/idle\.html(?:[?#]|$)", 地址, re.I):
+            return "空闲"
+        try:
+            u = urlsplit(地址)
+            if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None:
+                return None
+            同源 = (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)) == (
+                入口.scheme, 入口.hostname, 入口.port or (443 if 入口.scheme == "https" else 80))
+        except ValueError:
+            return None
+        if ((同源 and u.path.startswith("/ierp/"))
+                or u.path.rstrip("/") == "/imgsys-web/third/imgapprove"
+                or u.path.lower().startswith("/rpa/free/preview/")):
+            return "业务"
+        return None
+
+    技能窗口, 技能标签 = set(), []
+    保留窗口 = 保留标签 = None
+    for 窗口 in 窗口列表 or []:
+        窗号 = 窗口.get("id")
+        if type(窗号) is not int or 窗号 < 0 or 窗口.get("incognito"):
+            continue
+        标签组 = [(页, 标签类型(页)) for 页 in 窗口.get("tabs", [])]
+        有技能页 = any(类型 == "业务" or (类型 and 页.get("groupId") in OpenCLI组) for 页, 类型 in 标签组)
+        纯技能窗口 = 有技能页 and all(类型 for _, 类型 in 标签组)
+        if 纯技能窗口:
+            技能窗口.add(窗号)
+        for 页, 类型 in 标签组:
+            是容器页 = 类型 == "空闲" and 页.get("groupId") in OpenCLI组
+            if 类型 == "业务" or 是容器页 or (类型 and 纯技能窗口):
+                技能标签.append((窗号, 页["id"]))
+                if 保留标签 is None and 是容器页:
+                    保留窗口, 保留标签 = 窗号, 页["id"]
+
+    触发 = len(技能窗口) > 阈值 or len(技能标签) > 阈值
+    待关窗口 = 技能窗口 - {保留窗口} if 触发 else set()
+    待关标签 = [页 for 窗, 页 in 技能标签 if 窗 not in 待关窗口 and 页 != 保留标签] if 触发 else []
+    return {"触发": 触发, "技能窗口数": len(技能窗口), "技能标签数": len(技能标签),
+            "待关窗口": sorted(待关窗口), "待关标签": 待关标签}
+
+
 class 会话:
     def __init__(self, 入口, 配置):
         self.入口 = 入口
@@ -248,9 +305,19 @@ class 会话:
         self.网页程序 = Path(__file__).with_name("星瀚后台取数.js").read_text(encoding="utf-8-sig").strip()
 
     def 浏览器(self, *参数, 超时=35):
-        环境 = os.environ | {"OPENCLI_CLOSE_OWNED_TAB": "1"} if 参数 == ("close",) else None
+        return self._执行浏览器命令([*self.前缀, *参数], 超时=超时, 关闭自有标签=参数 == ("close",))
+
+    def 原生浏览器(self, 方法, 参数列表, *, 超时=15):
+        return self._执行浏览器命令(
+            ["browser", "--window", "background", "chrome", "call", 方法, json.dumps(参数列表, ensure_ascii=False)],
+            超时=超时)
+
+    def _执行浏览器命令(self, 参数, *, 超时, 关闭自有标签=False):
+        环境 = os.environ | {"OPENCLI_WINDOW": "background"}
+        if 关闭自有标签:
+            环境["OPENCLI_CLOSE_OWNED_TAB"] = "1"
         try:
-            r = run([*self.命令, *self.配置, *self.前缀, *参数], capture_output=True, encoding="utf-8", timeout=超时, env=环境)
+            r = run([*self.命令, *self.配置, *参数], capture_output=True, encoding="utf-8", timeout=超时, env=环境)
         except TimeoutExpired:
             raise ValueError("后台浏览器操作超时，当前项没有确认完成") from None
         try:
@@ -266,6 +333,8 @@ class 会话:
             f"bos_treelist&billFormId={标识}&type=list" if 类别 == "树形列表" else 标识)
         if self.页 and self.当前页面 == 表单:
             return
+        if self.页:
+            self.关闭()
         地址 = self.入口 + "index.html?formId=" + 表单
         self.页 = self.浏览器("tab", "new", 地址)["page"]
         self.当前页面 = 表单
@@ -275,7 +344,12 @@ class 会话:
         if self.接口页 == self.页:
             return
         程序 = Path(__file__).with_name("星瀚页面接口.js").read_text(encoding="utf-8-sig").strip()
-        if self.浏览器("eval", "--tab", self.页, f"(window.__星瀚页面接口 = ({程序})(), location.href !== 'about:blank')"):
+        已就绪 = (
+            r"!( !location.href || location.href === 'about:blank' || "
+            r"/^chrome-extension:\/\/[^/]+\/idle\.html(?:[?#]|$)/i.test(location.href) || "
+            r"/^(?:edge|chrome):\/\/newtab\/?$/i.test(location.href) )"
+        )
+        if self.浏览器("eval", "--tab", self.页, f"(window.__星瀚页面接口 = ({程序})(), {已就绪})"):
             self.接口页 = self.页
 
     def 安装函数(self, 名称, 源码, *, 超时=35):
@@ -310,6 +384,15 @@ class 会话:
             raise ValueError(返回["错误"])
         return 返回
 
+    def _隐藏态超时提示(self):
+        if self.页:
+            try:
+                if self.浏览器("eval", "--tab", self.页, "document.visibilityState", 超时=5) == "hidden":
+                    return "（当前后台浏览器窗口处于最小化或被完全遮挡状态，请勿最小化 OpenCLI 后台窗口，并避免被全屏窗口完全遮挡后重试）"
+            except Exception:
+                pass
+        return ""
+
     def 等待(self, 动作, **参数):
         加载表单 = 动作 == "选择" and 参数.get("字段") not in (
             "历史记账日期", "凭证日期预设", "凭证状态", "日报日期范围", "记账截止", "账龄截止")
@@ -321,7 +404,7 @@ class 会话:
                 return 返回
             sleep(0.35)
         字段 = 参数.get("字段")
-        raise ValueError(f"网页没有确认完成「{字段 or 动作}」")
+        raise ValueError(f"网页没有确认完成「{字段 or 动作}」" + self._隐藏态超时提示())
 
     def 辅助动作(self, 类别, 动作, *, 超时=35, **参数):
         self.页面接口()
@@ -347,14 +430,16 @@ class 会话:
         return self.辅助动作("归档原件", 动作, **参数)
 
     def 等待辅助(self, 类别, 动作, *, 超时=35, **参数):
-        等待秒数 = 100 if 动作 == "下载影像" else (65 if 类别 == "发票票面" else 25)
+        if 动作 == "下载回单":
+            超时 = max(超时, 90)  # 每次请求最多 25 秒，另留退避与命令传输时间。
+        等待秒数 = 100 if 动作 in ("下载影像", "下载回单") else (65 if 类别 == "发票票面" else 25)
         结束 = monotonic() + 等待秒数
         while monotonic() < 结束:
             结果 = self.辅助动作(类别, 动作, 超时=超时, **参数)
             if 结果 and 结果.get("完成"):
                 return 结果
             sleep(0.25)
-        raise ValueError(f"金蝶{类别}页面未确认完成「{动作}」")
+        raise ValueError(f"金蝶{类别}页面未确认完成「{动作}」" + self._隐藏态超时提示())
 
     def 等待归档(self, 动作, **参数):
         return self.等待辅助("归档原件", 动作, **参数)
@@ -368,6 +453,32 @@ class 会话:
             self.已安装动作 = False
             self.已装辅助.clear()
             self.接口页 = None
+
+    def 清理多余技能窗口(self, 阈值=最大技能标签窗口数):
+        try:
+            窗口 = self.原生浏览器("windows.getAll", [{"populate": True}])
+            标签组 = self.原生浏览器("tabGroups.query", [{}])
+            if not isinstance(窗口, list) or not isinstance(标签组, list):
+                raise ValueError("OpenCLI 未返回完整的窗口和标签组清单")
+            计划 = 规划多余技能清理(窗口, 标签组, self.入口, 阈值=阈值)
+        except Exception:
+            return 规划多余技能清理([], [], self.入口)
+
+        for 窗号 in 计划["待关窗口"]:
+            try:
+                self.原生浏览器("windows.remove", [窗号])
+            except Exception:
+                continue
+        if 标签 := 计划["待关标签"]:
+            try:
+                self.原生浏览器("tabs.remove", [标签])
+            except Exception:
+                for 页号 in 标签:
+                    try:
+                        self.原生浏览器("tabs.remove", [页号])
+                    except Exception:
+                        continue
+        return 计划
 
 
 def 归档地址(入口, 地址):
@@ -847,6 +958,7 @@ def main():
     进度 = a.输出目录 / "星瀚任务清单.jsonl"
     已完, 附件历史 = 加载任务进度(进度, a.输出目录)
     浏览 = 会话(a.入口, a.配置)
+    浏览.清理多余技能窗口()
     失败 = False
     try:
         for 任务 in 队列:
@@ -894,7 +1006,10 @@ def main():
                     f.write(json.dumps(记录, ensure_ascii=False) + "\n")
                 print(json.dumps(记录, ensure_ascii=False), flush=True)
             finally:
-                浏览.关闭()
+                try:
+                    浏览.关闭()
+                finally:
+                    浏览.清理多余技能窗口()
     finally:
         浏览.关闭()
     return int(失败)

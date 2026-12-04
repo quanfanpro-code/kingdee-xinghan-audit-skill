@@ -2,12 +2,16 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
     const 可见 = e => Boolean(e?.getClientRects().length && getComputedStyle(e).visibility === "visible");
     const 文字 = e => (e?.innerText || "").trim();
     const 标签 = e => 文字(e).replace(/[\s*：:]+/g, "");
+    const 是过渡页 = href => !href || href === "about:blank" ||
+        /^chrome-extension:\/\/[^/]+\/idle\.html(?:[?#]|$)/i.test(href) ||
+        /^(?:edge|chrome):\/\/newtab\/?$/i.test(href);
+    if (是过渡页(location.href)) return {错误: "后台页面身份不符，检查登录和业务入口", 未就绪: true};
     const 路径 = new URL(location.href);
     const 失败 = 错误 => ({错误});
     const 成功 = extra => ({完成: true, ...extra});
     const 文档表单 = 路径.searchParams.get("billFormId") || 路径.searchParams.get("formId");
     if (文档表单 !== 标识 || !路径.pathname.endsWith("/ierp/index.html")) {
-        return {错误: "后台页面身份不符，检查登录和业务入口", 未就绪: location.href === "about:blank"};
+        return {错误: "后台页面身份不符，检查登录和业务入口", 未就绪: false};
     }
 
     const fiber = e => e?.[Object.keys(e).find(k => k.startsWith("__reactFiber") || k.startsWith("__reactInternalInstance"))];
@@ -256,6 +260,13 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         }
         const 弹窗 = [...document.querySelectorAll(".kd-cq-bill-modal,.kd-cq-modal,[role=dialog]")].filter(可见).at(-1);
         if (!弹窗 || 弹窗 === 层) return null;
+        if (state && !state.已清空 && /已选[（(]\s*[1-9]\d*\s*[）)]/.test(弹窗.innerText)) {
+            const 清空 = 单词节点(弹窗, ["清空"]);
+            if (清空.length === 1 && 按动作(清空[0])) {
+                state.已清空 = true;
+                return null;
+            }
+        }
         const rows = [...弹窗.querySelectorAll("tbody tr")].filter(r => 可见(r) &&
             [...r.querySelectorAll("td")].some(td => 文字(td) === 值));
         if (rows.length > 1) return 失败("选择结果有同名记录，无法确认唯一身份");
@@ -645,6 +656,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         if (/notification|message/i.test(n.a || "")) {
             if (v.includes("没有关联的电子回单")) state.结果 = "当前凭证的上游单据没有关联电子回单";
             if (/无影像|没有影像/.test(v) && !state.结果) state.结果 = "当前凭证的影像入口提示无影像";
+            if (/没有关联的发票|没有关联发票|未关联发票|无关联发票|未获取到有效发票信息|没有获取到有效发票信息|无有效发票信息/.test(v) && !state.结果) state.结果 = "该凭证无关联发票";
             if (/无访问权限|没有(?:访问)?权限|无权限/.test(v)) state.结果 = "当前账号未取得该附件的访问权限";
         }
         if (n.a === "showForm") {

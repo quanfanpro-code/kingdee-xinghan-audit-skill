@@ -1,9 +1,22 @@
-﻿async function (动作, 参数) {
+async function (动作, 参数) {
+    const 是过渡页 = href => !href || href === "about:blank" ||
+        /^chrome-extension:\/\/[^/]+\/idle\.html(?:[?#]|$)/i.test(href) ||
+        /^(?:edge|chrome):\/\/newtab\/?$/i.test(href);
+    if (是过渡页(location.href)) return null;
     const 当前页 = new URL(location.href);
     const 可见 = e => Boolean(e?.getClientRects().length && getComputedStyle(e).visibility === "visible");
     const 文字 = e => (e?.innerText || "").trim();
     const 查找 = (选择器, 名称) => [...document.querySelectorAll(选择器)]
         .filter(e => 可见(e) && 文字(e) === 名称);
+    function 查找树节点(名称) {
+        const 选择器 = ".kd-cq-tree-treenode-text";
+        const 命中 = 查找(选择器, 名称);
+        if (命中.length || document.visibilityState !== "hidden") return 命中;
+        return [...document.querySelectorAll(选择器)].filter(e => {
+            const 样式 = getComputedStyle(e);
+            return 样式.display !== "none" && 样式.visibility !== "hidden" && 文字(e) === 名称;
+        });
+    }
     const 错误 = 信息 => ({错误: 信息});
     const 完成 = 信息 => ({完成: true, ...信息});
     const 同源 = (地址, 路径) => {
@@ -99,7 +112,7 @@
 
     const 是列表 = 当前页.pathname === "/ierp/index.html" && 当前页.searchParams.get("billFormId") === "gl_voucher";
     if (动作 === "查归档链接") {
-        if (!是列表) return 错误("归档动作必须从已选定的凭证列表进入");
+        if (!是列表) return 错误("后台页面身份不符，归档动作必须从已选定的凭证列表进入");
         if (!window.__星瀚归档链接) {
             const 组 = 查找('[data-btn-key="viewinvoice"]', "查看发票");
             const 接口 = window.__星瀚页面接口;
@@ -120,9 +133,8 @@
         return null;
     }
 
-    if (location.href === "about:blank") return null;
     if (当前页.pathname !== "/ierp/" || 当前页.searchParams.get("formId") !== "eafc_voucher_details") {
-        return 错误("金蝶返回的归档标签身份不符，请检查登录或档案访问权限");
+        return 错误("后台页面身份不符，请检查登录或档案访问权限");
     }
     if (动作 === "列回单") {
         if (!window.__星瀚归档原件) {
@@ -152,7 +164,7 @@
             if (!状态.文件) return null;
             return 完成({文件: 状态.文件.map((o, i) => ({序号: i, 原名: o.fileName}))});
         }
-        const 节点 = 查找(".kd-cq-tree-treenode-text", 条目.名称);
+        const 节点 = 查找树节点(条目.名称);
         if (节点.length > 1) return 错误("归档中存在无法区分的同名回单");
         if (节点.length === 1) {
             const 接口 = window.__星瀚页面接口;
@@ -163,8 +175,8 @@
             状态.原件 = null;
             项.onClick();
         } else if (状态.已展开 !== 条目.分组) {
-            const 分组 = 查找(".kd-cq-tree-treenode-text", 条目.分组);
-            const 箭头 = 分组.length === 1 && 分组[0].closest("li").querySelector(".kd-cq-tree-treenode-arrow");
+            const 分组 = 查找树节点(条目.分组);
+            const 箭头 = 分组.length === 1 && 分组[0].closest("li")?.querySelector(".kd-cq-tree-treenode-arrow");
             if (!箭头) return null;
             const p = window.__星瀚页面接口.属性节点(箭头);
             if (typeof p?.onClick !== "function") return 错误("归档页未提供可调用的分组展开接口");
@@ -178,17 +190,35 @@
         if (!文件 || !/\.pdf$/i.test(文件.fileName)) return 错误("当前归档回单未提供 PDF 原文件");
         const u = 同源(文件.downloadUrl, "/ierp/attachment/download.do");
         if (!u?.searchParams.get("path")) return 错误("当前回单未返回同站原件下载地址");
-        try {
-            状态.原件 = null;
-            const r = await fetch(u.href, {credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(25000)});
-            if (!r.ok || !/^attachment\b/i.test(r.headers.get("content-disposition") || "")) {
-                return 错误("金蝶未返回回单原件文件，可能是归档链接已失效");
+        状态.原件 = null;
+        const 间隔 = 参数.重试间隔;
+        const 退避 = Array.isArray(间隔) && 间隔.length === 2 && 间隔.every(ms => Number.isFinite(ms) && ms >= 0)
+            ? 间隔 : [400, 900];
+        let 最后原因;
+        for (let 次数 = 0; 次数 < 3; 次数++) {
+            if (次数) await new Promise(resolve => setTimeout(resolve, 退避[次数 - 1]));
+            let 响应摘要 = "";
+            try {
+                const r = await fetch(u.href, {credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(25000)});
+                const 类型 = r.headers.get("content-type")?.split(";")[0].trim() || "未提供";
+                响应摘要 = "HTTP " + r.status + "，content-type " + 类型;
+                if (r.status === 200) {
+                    const blob = await r.blob();
+                    const 是附件 = /^attachment\b/i.test(r.headers.get("content-disposition") || "");
+                    if (blob.size > 0 && (是附件 || await blob.slice(0, 5).text() === "%PDF-")) {
+                        状态.原件 = blob;
+                        return 完成({大小: blob.size});
+                    }
+                    最后原因 = blob.size ? "响应不是附件或 PDF" : "响应内容为空";
+                } else {
+                    最后原因 = "未取得成功响应";
+                }
+            } catch (e) {
+                最后原因 = e?.name === "TimeoutError" ? "请求超时" : "网络或响应读取失败";
             }
-            状态.原件 = await r.blob();
-            return 完成({大小: 状态.原件.size});
-        } catch {
-            return 错误("金蝶回单原件下载未完成");
+            if (响应摘要) 最后原因 += "（" + 响应摘要 + "）";
         }
+        return 错误("金蝶回单原件下载未完成：" + 最后原因);
     }
     if (动作 === "读取原件") {
         if (!状态.原件) return 错误("本次归档原件尚未下载");

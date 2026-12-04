@@ -21,16 +21,20 @@ description: "当用户需要用当前金蝶星瀚网页账号查总账、导出
 
 接到线上查账任务时自行执行本节。用户指定 Edge 或 Chrome 就用指定的浏览器，未指定时优先用已连接且已登录财务门户的工作配置。已有一种可用就直接复用。仅整理本地文件时直接进入「单独整理本地文件时的合并工具」。
 
-**后台操作是执行约束。** 每次使用 OpenCLI 显式指定本任务专用会话及 `--window background`。浏览器使用任务自己的标签，保留用户原先打开的窗口和键盘焦点。优先调用当前版本已核实的网页请求或金蝶控件方法。脚本报接口无法识别时，按当前页面结果核对具体控件和失败原因。定位证据可用页面文字、选中状态和查询结果。
+**后台操作是执行约束。** OpenCLI 在用户办公窗口后方使用普通窗口，保留当前键盘焦点。请勿最小化 OpenCLI 后台窗口，也避免用全屏窗口完全遮挡，页面处于 `hidden` 时可能暂停渲染。
+
+查账、进门户、排障和读取页面状态都须设置 `OPENCLI_WINDOW=background`。手工执行时先在 PowerShell 设置 `$env:OPENCLI_WINDOW = 'background'`，每条 `opencli browser` 命令都显式带 `--window background`。页面操作绑定本任务专用会话和标签。严禁使用前台模式、执行 `focus` 或把 Edge 拉到前台检查。定位证据可查页面文字、控件选中状态和查询结果。
+
+脚本在批量开始前和每项关页后检查窗口及标签。技能标签数或纯技能窗口数超过 20 时，按白名单清理闲置残留，保留至多一个可识别的 OpenCLI 空闲容器标签，跳过活跃会话。用户个人网页和混合窗口里的个人空白页全部保留。含个人网页的窗口不会被整窗关闭。
 
 1. **找到实际程序。** 在 Windows 用 `Get-Command opencli.cmd,opencli.exe -All -ErrorAction SilentlyContinue` 定位入口并用其完整路径运行 `--version`。用系统注册的应用路径或常见安装目录定位 `msedge.exe` 或 `chrome.exe`，同时检查当前用户安装目录。先运行 `opencli doctor`；已连通直接进入第 4 步。
 2. **只补缺少的部分。** OpenCLI 已装但入口失效时，用已装 OpenCLIApp 的「系统」页修复并重新定位。确实缺失时，由助手从[官方 Windows 下载页](https://opencli.info/download/)获取适配本机的桌面安装包，按发布页核对安装文件、运行安装并启动一次，在「系统」页安装或修复本机命令，然后实测版本。如果使用现有 Node.js 环境，可按[上游安装说明](https://github.com/jackwener/OpenCLI#quick-start)核对最低版本及包名 `@jackwener/opencli`，遵守宿主的安装位置规则。缺指定浏览器时，使用 Windows 软件包管理器精确查验 `Microsoft.Edge` 或 `Google.Chrome` 的来源并安装相应程序。遇到系统提权或组织策略限制时，说明具体阻碍，保留已完成的准备工作。
-3. **恢复未连接的浏览器。** 先查选定浏览器的进程。尚未运行时用找到的可执行文件启动原工作配置；在 PowerShell 可用 `Start-Process -FilePath $browserExe -ArgumentList '--start-minimized','about:blank' -WindowStyle Hidden`，其中变量是上一步核实的完整路径。若助手环境在命令结束时回收子进程，用可保持运行的后台任务启动浏览器，或请用户先打开目标浏览器和工作配置。已运行则保留现有窗口。等扩展启动并重新运行诊断。仍离线时检查该配置里的 OpenCLI 扩展是否启用；缺失则在同一配置打开[官方扩展页面](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)并发起添加，Edge 可按[微软安装说明](https://support.microsoft.com/zh-cn/edge/add-turn-off-or-remove-extensions-in-microsoft-edge)使用 Chrome 应用商店。浏览器要求本人确认权限时，把对应窗口和按钮指出来；确认后助手接着复检。仅本机后台服务异常且没有其他活动任务依赖它时，才执行 `opencli daemon restart` 并复检。
+3. **恢复未连接的浏览器。** 查选定浏览器的进程和工作配置中的 OpenCLI 扩展状态，保留已有普通窗口。初次部署时，在该配置按[微软扩展安装说明](https://support.microsoft.com/zh-cn/edge/add-turn-off-or-remove-extensions-in-microsoft-edge)或浏览器对应说明准备 [OpenCLI 扩展](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)。仅在本机后台服务异常且没有其他活动任务依赖它时，执行 `opencli daemon restart` 并复检。浏览器尚未运行或配置仍未连通时，记录连接状态，待同一工作配置的普通窗口和扩展上线后续作。
 4. **验收连接，再访问门户。** 对当前版本的 `opencli doctor` 读取 `data.daemonRunning`、`data.extensionConnected`、`data.connectivity.ok`，三项均应为真。命令退出成功或外层 `ok` 为真不足以证明扩展在线。多配置时先 `opencli profile list`，用 `--profile` 在本次命令中明确指定目标配置，不改全局默认。为本次任务取唯一会话名，用 `opencli browser --session <会话名> --window background tab new` 建专用空白标签，取返回的 `data.page`，用 `opencli browser --session <会话名> --window background eval --tab <页面编号>` 实读浏览器身份。Edge 可核对 `navigator.userAgent.includes("Edg/")`；Chrome 可核对浏览器品牌信息中的 `Google Chrome`。空白页没有品牌信息时，在获准访问的普通网页复核。身份不符时重新选择配置；确认连接成功后，在同一会话打开用户提供的门户。仅汇报就绪或需要人处理的那一步，不把诊断输出交给用户解读。
 
 ## 进入财务共享
 
-1. 在已确认的工作配置运行 `opencli browser --session <会话名> --window background open "<门户地址>"`，核对工作台和「财务共享」卡片。多配置时沿用已选的 `--profile`。会话过期由用户在门户登录并完成验证码，再恢复后台操作。不要在聊天、脚本、命令、日志中收集密码、Cookie 或下载票据。
+1. 在已确认的工作配置运行 `opencli browser --session <会话名> --window background open "<门户地址>"`，核对工作台和「财务共享」卡片。多配置时沿用已选的 `--profile`。两种情况需要一次性请用户人工处理。门户会话过期时，请用户登录并完成验证码。确认 OpenCLI 后台窗口被最小化或完全遮挡，且页面为 `hidden` 并出现渲染挂起时，请用户将其恢复为普通窗口或移开全屏遮挡。处理后沿用原工作配置继续。密码、Cookie 和下载票据仅由用户或系统在原界面处理。
 2. 点「财务共享」进入金蝶首页。有些门户会另开标签页。识别刚打开的业务页面，确认首页九宫格存在，再操作。出现空白页、过期标签编号或扩展掉线时，重新确认本会话页面和登录状态，再恢复原组织、期间与凭证。
 3. 使用 OpenCLI 的 `browser eval` 在任务后台标签读取当前表单或最上层弹窗。查询或开窗后等待目标表头、筛选摘要或弹窗标题出现。脚本关闭任务时为 OpenCLI 设置 `OPENCLI_CLOSE_OWNED_TAB=1`，由浏览器扩展确认关闭本次任务自建标签。手工排障时也用相同关闭方式。
 
@@ -111,4 +115,4 @@ python -m unittest discover -s tests -v
 
 ## 验证范围
 
-最新端到端真机回归与连续多凭证影像下载验收见 [独立复核与能力补齐记录](docs/reviews/2026-12-03-独立复核与能力补齐-review.md)。此前总账目录与接口复核见 [总账网页复核](docs/reviews/2026-12-03-总账网页复核.md)、[接口替换复核](docs/reviews/2026-12-03-接口替换复核.md) 与 [首次独立复核记录](docs/reviews/2026-12-02-独立复核-review.md)。发票预览、回单联查和原件文件分别核对。
+最新批量稳定性、跨公司切换与后台窗口治理验收见 [批量稳定性与后台窗口治理复核](docs/reviews/2026-12-04-批量稳定性与后台窗口治理-review.md)。此前端到端回归与连续多凭证影像下载验收见 [独立复核与能力补齐记录](docs/reviews/2026-12-03-独立复核与能力补齐-review.md)，总账目录与接口复核见 [总账网页复核](docs/reviews/2026-12-03-总账网页复核.md)、[接口替换复核](docs/reviews/2026-12-03-接口替换复核.md) 与 [首次独立复核记录](docs/reviews/2026-12-02-独立复核-review.md)。发票预览、回单联查和原件文件分别核对。

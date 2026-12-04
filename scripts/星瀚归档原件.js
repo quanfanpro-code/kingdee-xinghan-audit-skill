@@ -106,7 +106,7 @@ async function (动作, 参数) {
     function 回单条目(状态) {
         const 组 = 递归查找(状态.树, o => /^凭证-回单\s*\([0-9]+\)$/.test(o.text || ""));
         return 组.flatMap(g => (g.children || []).map(o => ({
-            编号: o.data?.pkId || o.id, 名称: o.text, 分组: g.text
+            编号: o.data?.pkId || o.id, 树节点编号: o.id, 名称: o.text, 分组: g.text
         })));
     }
 
@@ -153,7 +153,7 @@ async function (动作, 参数) {
         if (条目.some(o => !o.编号 || !o.名称) || new Set(条目.map(o => o.编号)).size !== 条目.length) {
             return 错误("归档回单条目缺少可区分的身份");
         }
-        return 完成({条目});
+        return 完成({条目: 条目.map(({编号, 名称, 分组}) => ({编号, 名称, 分组}))});
     }
     const 状态 = window.__星瀚归档原件;
     if (!状态?.树) return 错误("请先读取本次归档凭证的回单条目");
@@ -165,10 +165,14 @@ async function (动作, 参数) {
             return 完成({文件: 状态.文件.map((o, i) => ({序号: i, 原名: o.fileName}))});
         }
         const 节点 = 查找树节点(条目.名称);
-        if (节点.length > 1) return 错误("归档中存在无法区分的同名回单");
-        if (节点.length === 1) {
+        if (节点.length) {
             const 接口 = window.__星瀚页面接口;
-            const 项 = 接口.组件(节点[0], p => p.nodeid != null && typeof p.onExpand === "function" && typeof p.onClick === "function");
+            const 候选 = [...new Set(节点.map(n => 接口.组件(n, p => p.nodeid != null && typeof p.onExpand === "function" && typeof p.onClick === "function")).filter(Boolean))];
+            const 按树编号 = 条目.树节点编号 ? 候选.filter(p => p.id === 条目.树节点编号) : [];
+            const 按业务编号 = 候选.filter(p => p.data?.pkId === 条目.编号 || p.nodeid === 条目.编号);
+            const 命中 = 按树编号.length ? 按树编号 : (按业务编号.length ? 按业务编号 : 候选);
+            if (命中.length > 1) return 错误("归档中存在无法区分的同名回单");
+            const 项 = 命中[0];
             if (!项) return 错误("归档页未提供可调用的回单条目接口");
             状态.当前 = 条目.编号;
             状态.文件 = null;

@@ -18,7 +18,7 @@ from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 from openpyxl import Workbook, load_workbook
 
@@ -527,7 +527,7 @@ def 校验归档PDF(内容):
         raise ValueError("取得的 PDF 无法完整打开") from None
 
 
-def 验证影像原件(内容):
+def 验证影像原件(内容, *, 允许办公文档=False):
     from PIL import Image, ImageSequence
 
     if 内容.startswith(b"%PDF-"):
@@ -541,7 +541,28 @@ def 验证影像原件(内容):
                 帧数 += 1
             return 扩展名[图片.format], 帧数
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-        raise ValueError("取得的文件不是可读的 PDF 或图片原件") from None
+        pass
+    if 允许办公文档:
+        if 内容.startswith(b"PK\x03\x04"):
+            try:
+                with ZipFile(BytesIO(内容)) as 压缩包:
+                    if 压缩包.testzip() is None:
+                        成员 = set(压缩包.namelist())
+                        if "[Content_Types].xml" in 成员:
+                            for 标识, 后缀 in (("word/document.xml", ".docx"),
+                                             ("xl/workbook.xml", ".xlsx"),
+                                             ("ppt/presentation.xml", ".pptx")):
+                                if 标识 in 成员:
+                                    return 后缀, None
+            except (BadZipFile, OSError, ValueError):
+                pass
+        elif len(内容) >= 512 and 内容.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+            for 流名, 后缀 in (("Workbook", ".xls"), ("Book", ".xls"),
+                             ("WordDocument", ".doc"), ("PowerPoint Document", ".ppt")):
+                if 流名.encode("utf-16-le") in 内容:
+                    return 后缀, None
+    提示 = "取得的文件不是可读的 PDF、图片或办公文档原件" if 允许办公文档 else "取得的文件不是可读的 PDF 或图片原件"
+    raise ValueError(提示) from None
 
 
 def 凭证归档目录(目录, 范围):
@@ -600,12 +621,14 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
                     if len(分片) != min(块大小, 大小 - 起点):
                         raise ValueError("影像分片与下载文件大小不一致")
                     内容.extend(分片)
-                扩展名, 页数 = 验证影像原件(内容)
+                扩展名, 页数 = 验证影像原件(内容, 允许办公文档=True)
                 with TemporaryDirectory() as 暂存目录:
                     暂存 = Path(暂存目录) / ("影像" + 扩展名)
                     暂存.write_bytes(内容)
                     文件 = 归档(*归档字段, str(序号), [暂存], 账簿=账簿)
-                记录.update(文件=str(文件.resolve()), 页数=页数, 摘要=sha256(内容).hexdigest())
+                记录.update(文件=str(文件.resolve()), 摘要=sha256(内容).hexdigest())
+                if 页数 is not None:
+                    记录["页数"] = 页数
         except FileExistsError:
             记录["失败"] = "已有同名影像文件，需核对清单"
         except (OSError, ValueError) as e:
@@ -620,7 +643,10 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
         try:
             if 成功 != len(清单):
                 raise ValueError("影像原件未取齐，未生成合并阅读件")
-            来源摘要 = [项["摘要"] for 项 in 清单]
+            可合并 = [项 for 项 in 清单 if 项.get("文件") and 项.get("页数")]
+            if not 可合并:
+                raise ValueError("当前影像原件不含可合并的 PDF 或图片")
+            来源摘要 = [项["摘要"] for 项 in 可合并]
             已登记 = 历史.get(键, {})
             if 已登记.get("文件"):
                 核对影像历史文件(目录, 已登记)
@@ -629,10 +655,10 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
                 合并.update(已登记, 复用=True)
             else:
                 with TemporaryDirectory(dir=目录) as 暂存目录:
-                    暂存 = 归档(暂存目录, *归档字段[1:], "合并", [项["文件"] for 项 in 清单], 账簿=账簿)
+                    暂存 = 归档(暂存目录, *归档字段[1:], "合并", [项["文件"] for 项 in 可合并], 账簿=账簿)
                     内容 = 暂存.read_bytes()
                     页数 = 校验归档PDF(内容)
-                    if 页数 != sum(项["页数"] for 项 in 清单):
+                    if 页数 != sum(项["页数"] for 项 in 可合并):
                         raise ValueError("合并阅读件页数与原件合计不一致")
                     文件 = 暂存.rename(目录 / 暂存.name)
                 合并.update(文件=str(文件.resolve()), 页数=页数, 摘要=sha256(内容).hexdigest(), 来源摘要=来源摘要)

@@ -441,10 +441,16 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         if (列表) {
             const p = 页码属性();
             if (s.需实计 && !s.实计已返回 && p?.total >= s.计数上限) return null;
-            if (s.分段.get(1)?.length === 0 && (!p || p.total === 0) &&
+            const 首段 = s.分段.get(1);
+            if (首段?.length === 0 && (!p || p.total === 0) &&
                 (s.应有 === 0 || (s.需实计 && s.实计已返回 && !p))) {
                 s.应有 = 0;
                 return s.列 ? 成功({下一页: null}) : 成功({专用结果: "本次查询确认返回零行"});
+            }
+            if (!p && 首段?.length > 0 &&
+                (首段.length === s.应有 || (s.需实计 && s.实计已返回 && 首段.length < s.计数上限))) {
+                s.应有 = 首段.length;
+                return 成功({下一页: null});
             }
             if (!p || !s.分段.has(1) || (s.请求页 && !s.分段.has(s.请求页))) return null;
             if (s.分段.get(1).length !== Math.min(p.total, p.pageSize)) return null;
@@ -576,7 +582,8 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
     function 附件选中() {
         const s = window.__星瀚取数;
         const hit = s?.附件?.目标;
-        if (!hit || 页码属性()?.current !== hit.p) return null;
+        const pager = 页码属性();
+        if (!hit || (pager ? pager.current !== hit.p : hit.p !== 1)) return null;
         const rows = [...document.querySelectorAll("tr[data-rowindex]")].filter(可见);
         const row = rows.find(r => Number(r.dataset.rowindex) === hit.i && r.querySelector('td[data-code="billno"]'));
         if (!row) {

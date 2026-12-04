@@ -1679,3 +1679,117 @@ assert.deepEqual(结果, {完成: true});
 assert.deepEqual(动作轨迹, ['清空', '勾选', '确定']);
 assert.equal(组织输入.value, '目标样本公司 ；');
 """)
+
+    def test_列表少量行隐藏分页器时确认取齐并可选中凭证(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期', [], '2026-01-12至2026-01-12'),
+    控件('状态', [], '暂存、已提交、已审核、已作废')];
+const url = ac => `/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=${ac}`;
+let 请求1, 请求2;
+const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+    请求1 = fetch(url('refresh'));
+    请求2 = fetch(url('getRealCount'));
+}}});
+const 选框 = 节点('', {type: 'checkbox', checked: false});
+const 行节点 = 节点('', {
+    dataset: {rowindex: '0'},
+    querySelector: s => ({'td[data-code="billno"]': 节点('00094'), 'td[data-code="org_name"]': 节点('样本组织'),
+        'input[type="checkbox"]': 选框}[s] || null),
+});
+window.__星瀚页面接口 = {勾选行(r, b) { b.checked = true; return true; }};
+document = {querySelectorAll: s => ({
+    '.kd-cq-querypanel-compact-item': 过滤,
+    '.kd-cq-toolbar-item[data-btn-key]': [刷新],
+    'tr[data-rowindex]': [行节点],
+}[s] || [])};
+const 任务 = {组织: '样本组织', 账簿: '主账簿', 期间: '2026年1期', 起日: '2026-01-12', 止日: '2026-01-12',
+    凭证类型: '记账凭证', 凭证号: '00094', 附件: '影像'};
+const 首批 = {datacount: 100000, limitdatacount: 100000, isgetrealcount: true,
+    dataindex: {org_name: 0, booktype_name: 1, period_name: 2, bookeddate: 3, vouchertype_name: 4, billno: 5, gl_voucher_id: 6, rk: 7},
+    rows: [
+        ['样本组织', '主账簿', '2026年第1期', ['2026-01-12'], '记账凭证', '00094', 'vid1', 'rk1'],
+        ['样本组织', '主账簿', '2026年第1期', ['2026-01-12'], '记账凭证', '00094', 'vid1', 'rk2'],
+    ]};
+global.fetch = async 地址 => new Response(JSON.stringify(地址 === url('refresh') ? 首批 : [{a: 'u', p: []}]));
+assert.deepEqual(动作({动作: '开始', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+await 请求1;
+await 请求2;
+assert.deepEqual(动作({动作: '进度', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true, 下一页: null});
+assert.equal(动作({动作: '结果', 标识: 'gl_voucher', 类别: '列表', 任务}).total, 2);
+assert.deepEqual(动作({动作: '附件定位', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+assert.equal(动作({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务}), null);
+assert.deepEqual(动作({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+""")
+
+    def test_验证影像原件支持办公文档并拒绝伪装压缩包(self):
+        from zipfile import ZipFile
+        import 星瀚查账 as 查账
+
+        def 样本压缩包(条目):
+            with BytesIO() as buf:
+                with ZipFile(buf, "w") as z:
+                    for 名, 内容 in 条目.items():
+                        z.writestr(名, 内容)
+                return buf.getvalue()
+
+        DOCX = 样本压缩包({"[Content_Types].xml": "<Types/>", "word/document.xml": "<w:document/>"})
+        XLSX = 样本压缩包({"[Content_Types].xml": "<Types/>", "xl/workbook.xml": "<workbook/>"})
+        普通ZIP = 样本压缩包({"readme.txt": "hello"})
+        XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 504 + "Workbook".encode("utf-16-le") + b"\x00" * 32
+        DOC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 504 + "WordDocument".encode("utf-16-le") + b"\x00" * 32
+
+        # 默认不允许办公文档（报账发票等必须为 PDF 或图片）
+        with self.assertRaises(ValueError):
+            查账.验证影像原件(DOCX)
+        # 凭证影像开启办公文档支持后，按真实字节识别并校验完整性
+        self.assertEqual(查账.验证影像原件(DOCX, 允许办公文档=True), (".docx", None))
+        self.assertEqual(查账.验证影像原件(XLSX, 允许办公文档=True), (".xlsx", None))
+        self.assertEqual(查账.验证影像原件(XLS, 允许办公文档=True), (".xls", None))
+        self.assertEqual(查账.验证影像原件(DOC, 允许办公文档=True), (".doc", None))
+        for 无效 in (普通ZIP, DOCX[:-10], b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 520, b"<html>err</html>"):
+            with self.subTest(大小=len(无效)), self.assertRaises(ValueError):
+                查账.验证影像原件(无效, 允许办公文档=True)
+
+        # 下载凭证影像时混合图片与 .docx：两者均归档，合并阅读件仅合并可合并的 PDF/图片
+        任务 = {**self.附件任务, "附件": "影像", "下载原件": True, "合并阅读件": True}
+        浏览 = 附件测试页面()
+        浏览.失败ID = None
+        浏览.文件 = {"甲": 样本图片("JPEG"), "乙": DOCX}
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            结果 = 查账.下载凭证影像(浏览, 任务, 根, {})
+            清单 = 结果["原件清单"]
+            self.assertTrue(清单[0]["文件"].endswith("_附件01.jpg"))
+            self.assertTrue(清单[1]["文件"].endswith("_附件02.docx"))
+            self.assertNotIn("页数", 清单[1])
+            self.assertEqual(Path(清单[1]["文件"]).read_bytes(), DOCX)
+            self.assertEqual(结果["合并阅读件"]["页数"], 1)
+
+    def test_归档回单按节点编号区分同名回单(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚归档原件');
+location = new URL('https://example.invalid/ierp/?formId=eafc_voucher_details&eafcdetailviewId=sample');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+const 组名 = '凭证-回单 (1)', 同名 = '2026-06-15 银行回单_12345';
+const 接口 = ac => '/ierp/form/batchInvokeAction.do?f=eafc_voucher_details&ac=' + ac;
+let 请求, 点中 = null;
+const 刷新 = 节点('刷新', {getAttribute: () => 'refresh', __reactFiberSample: {memoizedProps: {model: {key: 'refresh'},
+    onClick() { 请求 = fetch(接口('refresh')); }}}});
+const 同名1 = 节点(同名, {__reactFiberSample: {memoizedProps: {id: 'other_tree_id', nodeid: 'n1', data: {pkId: 'other_pk'},
+    onExpand() {}, onClick() { 点中 = 'other'; }}}});
+const 同名2 = 节点(同名, {__reactFiberSample: {memoizedProps: {id: 'target_tree_id', nodeid: 'n2', data: {pkId: 'target_pk'},
+    onExpand() {}, onClick() { 点中 = 'target'; 请求 = fetch(接口('treeNodeClick')); }}}});
+document = {visibilityState: 'visible', querySelectorAll: s => s === '.kd-cq-toolbar-item' ? [刷新] : [同名1, 同名2]};
+global.fetch = async url => new Response(JSON.stringify(url === 接口('refresh') ?
+    {key: 'eafc_treeviewap', args: [[{text: 组名, children: [{id: 'target_tree_id', text: 同名, data: {pkId: 'target_pk'}}]}]]} :
+    [{fileName: '回单.pdf', downloadUrl: '/ierp/attachment/download.do?path=%2Fsample'}]));
+assert.equal(await 动作('列回单', {}), null);
+await 请求;
+assert.deepEqual(await 动作('列回单', {}), {完成: true, 条目: [{编号: 'target_pk', 名称: 同名, 分组: 组名}]});
+assert.equal(await 动作('查回单文件', {编号: 'target_pk'}), null);
+assert.equal(点中, 'target');
+await 请求;
+assert.deepEqual(await 动作('查回单文件', {编号: 'target_pk'}), {完成: true, 文件: [{序号: 0, 原名: '回单.pdf'}]});
+""")

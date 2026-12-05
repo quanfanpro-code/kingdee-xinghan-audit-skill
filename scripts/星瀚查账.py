@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64decode
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -14,6 +15,7 @@ from shutil import which
 from subprocess import run, TimeoutExpired
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -234,61 +236,93 @@ def 启动命令():
     raise ValueError("未找到可以直接运行的 OpenCLI。先按技能说明连接并检查本机安装")
 
 
-最大技能标签窗口数 = 20
+class 批次中断(ValueError):
+    pass
 
 
-def 规划多余技能清理(窗口列表, 标签组列表, 业务入口, *, 阈值=最大技能标签窗口数):
-    入口 = urlsplit(业务入口)
-    OpenCLI组 = {组["id"] for 组 in (标签组列表 or [])
-                 if isinstance(组, dict) and type(组.get("id")) is int and 组["id"] >= 0
-                 and "opencli" in str(组.get("title") or "").lower()}
+class 浏览器通信异常(ValueError):
+    pass
 
-    def 标签类型(标签):
-        地址 = 标签.get("url")
-        if (type(标签.get("id")) is not int or 标签["id"] < 0 or not isinstance(地址, str)
-                or 标签.get("pendingUrl") not in (None, "", 地址)):
-            return None
-        if 地址 == "about:blank":
-            return "空白"
-        if re.match(r"chrome-extension://[^/]+/idle\.html(?:[?#]|$)", 地址, re.I):
-            return "空闲"
-        try:
-            u = urlsplit(地址)
-            if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None:
-                return None
-            同源 = (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)) == (
-                入口.scheme, 入口.hostname, 入口.port or (443 if 入口.scheme == "https" else 80))
-        except ValueError:
-            return None
-        if ((同源 and u.path.startswith("/ierp/"))
-                or u.path.rstrip("/") == "/imgsys-web/third/imgapprove"
-                or u.path.lower().startswith("/rpa/free/preview/")):
-            return "业务"
-        return None
 
-    技能窗口, 技能标签 = set(), []
-    保留窗口 = 保留标签 = None
-    for 窗口 in 窗口列表 or []:
-        窗号 = 窗口.get("id")
-        if type(窗号) is not int or 窗号 < 0 or 窗口.get("incognito"):
-            continue
-        标签组 = [(页, 标签类型(页)) for 页 in 窗口.get("tabs", [])]
-        有技能页 = any(类型 == "业务" or (类型 and 页.get("groupId") in OpenCLI组) for 页, 类型 in 标签组)
-        纯技能窗口 = 有技能页 and all(类型 for _, 类型 in 标签组)
-        if 纯技能窗口:
-            技能窗口.add(窗号)
-        for 页, 类型 in 标签组:
-            是容器页 = 类型 == "空闲" and 页.get("groupId") in OpenCLI组
-            if 类型 == "业务" or 是容器页 or (类型 and 纯技能窗口):
-                技能标签.append((窗号, 页["id"]))
-                if 保留标签 is None and 是容器页:
-                    保留窗口, 保留标签 = 窗号, 页["id"]
+class 批量进度:
+    间隔秒数 = 300
 
-    触发 = len(技能窗口) > 阈值 or len(技能标签) > 阈值
-    待关窗口 = 技能窗口 - {保留窗口} if 触发 else set()
-    待关标签 = [页 for 窗, 页 in 技能标签 if 窗 not in 待关窗口 and 页 != 保留标签] if 触发 else []
-    return {"触发": 触发, "技能窗口数": len(技能窗口), "技能标签数": len(技能标签),
-            "待关窗口": sorted(待关窗口), "待关标签": 待关标签}
+    @staticmethod
+    def 计数键(任务):
+        if 任务.get("凭证号"):
+            return tuple(任务.get(字段) for 字段 in ("组织", "账簿", "期间", "凭证类型", "凭证号"))
+        return id(任务)
+
+    def __init__(self, 队列):
+        self.剩余 = Counter(self.计数键(任务) for 任务 in 队列)
+        self.总数 = len(self.剩余)
+        self.已处理 = 0
+        self.失败项 = set()
+        self.附件 = set()
+        self.阶段 = "准备"
+        self.当前范围 = {}
+        self.上次时间 = monotonic()
+        self.上次张数 = 0
+        self.锁 = Lock()
+        self.停止 = Event()
+        self.线程 = Thread(target=self.等待汇报, daemon=True)
+
+    def 开始项(self, 任务, 阶段):
+        with self.锁:
+            self.阶段 = 阶段
+            字段 = ("功能", "组织", "账簿", "期间", "凭证类型", "凭证号", "附件")
+            self.当前范围 = {k: 任务[k] for k in 字段 if k in 任务}
+
+    def _发布(self, 事件, 原因=None):
+        状态 = {"事件": 事件, "已处理": self.已处理, "总数": self.总数, "取得附件数": len(self.附件),
+                "失败数": len(self.失败项), "阶段": self.阶段, "当前范围": self.当前范围}
+        if 原因:
+            状态["原因"] = 原因
+        print(json.dumps(状态, ensure_ascii=False), file=sys.stderr, flush=True)
+        self.上次时间 = monotonic()
+        self.上次张数 = self.已处理
+
+    def 完成项(self, 任务, 记录, *, 已处理=True):
+        with self.锁:
+            键 = self.计数键(任务)
+            附件 = [*记录.get("原件清单", []), *记录.get("票面清单", [])]
+            self.附件.update(项["文件"] for 项 in 附件 if 项.get("文件"))
+            if 记录.get("失败") or any(项.get("失败") for 项 in 附件) or 记录.get("合并阅读件", {}).get("失败"):
+                self.失败项.add(键)
+            if 已处理:
+                self.剩余[键] -= 1
+                if self.剩余[键] == 0:
+                    self.已处理 += 1
+            if self.已处理 - self.上次张数 >= 10:
+                self._发布("数量进度")
+
+    def 按时汇报(self):
+        with self.锁:
+            if monotonic() - self.上次时间 >= self.间隔秒数:
+                self._发布("定时进度")
+
+    def 等待汇报(self):
+        while not self.停止.is_set():
+            with self.锁:
+                剩余秒数 = max(0, self.上次时间 + self.间隔秒数 - monotonic())
+            if self.停止.wait(剩余秒数):
+                break
+            self.按时汇报()
+
+    def 通知停批(self, 原因):
+        with self.锁:
+            if not self.停止.is_set():
+                self.停止.set()
+                self._发布("停批", 原因)
+
+    def 结束(self, 原因):
+        if 原因:
+            self.通知停批(原因)
+        else:
+            with self.锁:
+                self.停止.set()
+                self._发布("批次结束")
+        self.线程.join()
 
 
 class 会话:
@@ -302,15 +336,19 @@ class 会话:
         self.已安装动作 = False
         self.已装辅助 = {}
         self.接口页 = None
+        self.批量 = False
         self.网页程序 = Path(__file__).with_name("星瀚后台取数.js").read_text(encoding="utf-8-sig").strip()
 
     def 浏览器(self, *参数, 超时=35):
-        return self._执行浏览器命令([*self.前缀, *参数], 超时=超时, 关闭自有标签=参数 == ("close",))
-
-    def 原生浏览器(self, 方法, 参数列表, *, 超时=15):
-        return self._执行浏览器命令(
-            ["browser", "--window", "background", "chrome", "call", 方法, json.dumps(参数列表, ensure_ascii=False)],
-            超时=超时)
+        try:
+            return self._执行浏览器命令([*self.前缀, *参数], 超时=超时, 关闭自有标签=参数 == ("close",))
+        except 浏览器通信异常 as 错误:
+            if self.批量:
+                try:
+                    self.验连接()
+                except (OSError, ValueError):
+                    raise 批次中断(f"{错误}。当前工作配置未能确认连接") from None
+            raise
 
     def _执行浏览器命令(self, 参数, *, 超时, 关闭自有标签=False):
         环境 = os.environ | {"OPENCLI_WINDOW": "background"}
@@ -318,15 +356,57 @@ class 会话:
             环境["OPENCLI_CLOSE_OWNED_TAB"] = "1"
         try:
             r = run([*self.命令, *self.配置, *参数], capture_output=True, encoding="utf-8", timeout=超时, env=环境)
+        except OSError:
+            raise 浏览器通信异常("OpenCLI 无法启动，请核对程序入口") from None
         except TimeoutExpired:
-            raise ValueError("后台浏览器操作超时，当前项没有确认完成") from None
+            raise 浏览器通信异常("后台浏览器操作超时，当前项没有确认完成") from None
         try:
             结果 = json.loads(r.stdout)
         except ValueError:
-            raise ValueError("OpenCLI 未返回结构化结果，请检查连接") from None
-        if not 结果.get("ok"):
-            raise ValueError(f"后台浏览器未完成操作，代码 {结果.get('error', {}).get('code', '未知')}")
-        return 结果["data"]
+            raise 浏览器通信异常("OpenCLI 未返回结构化结果，请检查连接") from None
+        if not isinstance(结果, dict) or 结果.get("ok") not in (True, False):
+            raise 浏览器通信异常("OpenCLI 未返回结构化结果，请检查连接")
+        if not 结果["ok"]:
+            代码 = (结果.get("error") or {}).get("code", "未知")
+            异常 = 批次中断 if 代码 in ("extension_not_connected", "profile_disconnected", "BROWSER_CONNECT") else ValueError
+            raise 异常(f"后台浏览器未完成操作，代码 {代码}")
+        return 结果.get("data")
+
+    def 验连接(self):
+        结果 = self._执行浏览器命令(
+            ["browser", "--window", "background", "chrome", "call", "windows.getAll", "[{}]"], 超时=12)
+        if not isinstance(结果, list):
+            raise 浏览器通信异常("当前工作配置未返回有效的浏览器连接结果")
+
+    def 固定批量配置(self):
+        if not self.配置:
+            结果 = self._执行浏览器命令(["profile", "list"], 超时=8)
+            if not isinstance(结果, dict):
+                raise 浏览器通信异常("OpenCLI 未返回工作配置")
+            在线 = [项["contextId"] for 项 in 结果.get("profiles", []) if 项.get("connected") and 项.get("contextId")]
+            if len(在线) != 1:
+                raise 批次中断("请用 --配置 指定已连接的星瀚工作配置")
+            self.配置 = ["--profile", 在线[0]]
+        self.验连接()
+
+    def 验业务页(self, 标识):
+        入口 = urlsplit(self.入口)
+        截止 = monotonic() + 15
+        while monotonic() < 截止:
+            地址 = self.浏览器("eval", "--tab", self.页, "location.href", 超时=8)
+            if (not 地址 or 地址 == "about:blank"
+                    or re.fullmatch(r"(?:(?:edge|chrome)://newtab/?|chrome-extension://[^/]+/idle\.html(?:[?#].*)?)", 地址)):
+                sleep(0.25)
+                continue
+            实际 = urlsplit(地址)
+            参数 = parse_qs(实际.query)
+            表单 = (参数.get("billFormId") or 参数.get("formId") or [""])[0]
+            同源 = (实际.scheme, 实际.hostname, 实际.port or (443 if 实际.scheme == "https" else 80)) == (
+                入口.scheme, 入口.hostname, 入口.port or (443 if 入口.scheme == "https" else 80))
+            if 同源 and 实际.path == "/ierp/index.html" and 表单 == 标识:
+                return
+            raise 批次中断("后台页面身份不符，检查登录、网络和业务入口")
+        raise 批次中断("星瀚业务页一直处于空白或过渡状态")
 
     def 打开(self, 标识, 类别):
         表单 = f"bos_list&billFormId={标识}&type=list" if 类别 == "列表" else (
@@ -339,6 +419,8 @@ class 会话:
         self.页 = self.浏览器("tab", "new", 地址)["page"]
         self.当前页面 = 表单
         self.已安装动作 = False
+        if self.批量:
+            self.验业务页(标识)
 
     def 页面接口(self):
         if self.接口页 == self.页:
@@ -381,6 +463,8 @@ class 会话:
         if 返回 and 返回.get("错误") and 动作 == "准备" and 返回.get("未就绪"):
             return None
         if 返回 and 返回.get("错误"):
+            if self.批量 and 动作 == "准备" and 返回["错误"].startswith("后台页面身份不符"):
+                raise 批次中断(返回["错误"])
             raise ValueError(返回["错误"])
         return 返回
 
@@ -453,32 +537,6 @@ class 会话:
             self.已安装动作 = False
             self.已装辅助.clear()
             self.接口页 = None
-
-    def 清理多余技能窗口(self, 阈值=最大技能标签窗口数):
-        try:
-            窗口 = self.原生浏览器("windows.getAll", [{"populate": True}])
-            标签组 = self.原生浏览器("tabGroups.query", [{}])
-            if not isinstance(窗口, list) or not isinstance(标签组, list):
-                raise ValueError("OpenCLI 未返回完整的窗口和标签组清单")
-            计划 = 规划多余技能清理(窗口, 标签组, self.入口, 阈值=阈值)
-        except Exception:
-            return 规划多余技能清理([], [], self.入口)
-
-        for 窗号 in 计划["待关窗口"]:
-            try:
-                self.原生浏览器("windows.remove", [窗号])
-            except Exception:
-                continue
-        if 标签 := 计划["待关标签"]:
-            try:
-                self.原生浏览器("tabs.remove", [标签])
-            except Exception:
-                for 页号 in 标签:
-                    try:
-                        self.原生浏览器("tabs.remove", [页号])
-                    except Exception:
-                        continue
-        return 计划
 
 
 def 归档地址(入口, 地址):
@@ -613,6 +671,7 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
     账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     下一个 = max((项.get("序号", 0) for 项 in 历史.values()), default=0) + 1
     清单 = []
+    停批 = ""
     for 项 in 文件组:
         键 = sha256(json.dumps(["凭证影像", 项["标识"], 项["文件ID"], 项["原名"]], ensure_ascii=False).encode()).hexdigest()
         已登记 = 历史.get(键, {})
@@ -645,11 +704,17 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
             记录["失败"] = "已有同名影像文件，需核对清单"
         except (OSError, ValueError) as e:
             记录["失败"] = str(e)
+            if isinstance(e, 批次中断):
+                停批 = str(e)
         清单.append(记录)
+        if 停批:
+            break
 
     成功 = sum(bool(项.get("文件")) for 项 in 清单)
     结果 = {"专用结果": f"取得 {成功} 份凭证影像原件，{len(清单) - 成功} 项未取得", "原件清单": 清单}
-    if 任务.get("合并阅读件") and 清单:
+    if 停批:
+        结果["停批"] = 停批
+    elif 任务.get("合并阅读件") and 清单:
         键 = sha256("合并阅读件:".encode()).hexdigest()
         合并 = 结果["合并阅读件"] = {"编号": 键}
         try:
@@ -699,6 +764,7 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
     下一个 = max((项.get("序号", 0) for 项 in 历史.values()), default=0) + 1
     文件序号 = {项["序号"] for 项 in 历史.values() if "原名" in 项 and "序号" in 项}
     清单 = []
+    停批 = ""
     for 条目 in 条目组:
         条目键 = sha256(json.dumps(["归档银行回单条目", 条目["编号"], 条目["名称"]], ensure_ascii=False).encode()).hexdigest()
         预留序号 = 历史.get(条目键, {}).get("序号")
@@ -711,6 +777,9 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
             序号 = 预留序号 or min(条目序号, default=下一个)
             下一个 = max(下一个, 序号 + 1)
             清单.append({"来源": "归档银行回单", "条目": 条目["名称"], "失败": str(失效), "序号": 序号, "编号": 条目键})
+            if isinstance(失效, 批次中断):
+                停批 = str(失效)
+                break
             continue
         for 下标, 附件 in enumerate(文件组):
             键 = sha256(json.dumps([条目["编号"], 附件["序号"], 附件["原名"]], ensure_ascii=False).encode()).hexdigest()
@@ -743,10 +812,16 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
                 记录["失败"] = "已有同名回单文件，需核对清单"
             except (OSError, ValueError) as e:
                 记录["失败"] = str(e)
+                if isinstance(e, 批次中断):
+                    停批 = str(e)
             清单.append(记录)
+            if 停批:
+                break
+        if 停批:
+            break
     成功 = sum(bool(项.get("文件")) for 项 in 清单)
     return {"专用结果": f"通过归档取得 {成功} 份银行回单原件，{len(清单) - 成功} 项未取得",
-            "原件清单": 清单}
+            "原件清单": 清单, "停批": 停批}
 
 
 def 读取票面分片(浏览, 大小):
@@ -761,6 +836,7 @@ def 读取票面文件(浏览, 地址, 目录):
             r"/rpa/free/preview/.+", u.path, re.IGNORECASE):
         raise ValueError("金蝶未返回受支持的发票票面加载地址")
     临时浏览 = 会话(浏览.入口, 浏览.配置[1] if 浏览.配置 else None)
+    临时浏览.批量 = 浏览.批量
     try:
         临时浏览.页 = 临时浏览.浏览器("tab", "new", 地址)["page"]
         信息 = 临时浏览.等待辅助("发票票面", "下载票面", 地址=地址)
@@ -805,6 +881,7 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
     凭证 = 凭证字号(任务)
     账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     清单 = []
+    停批 = ""
     for 号码 in 票号:
         识别 = sha256(("发票票面:" + 号码).encode()).hexdigest()
         条目 = {"发票号": 号码, "编号": 识别}
@@ -838,9 +915,13 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
                     pass
         except (OSError, ValueError) as e:
             条目["失败"] = str(e)
+            if isinstance(e, 批次中断):
+                停批 = str(e)
         清单.append(条目)
+        if 停批:
+            break
     已取 = sum(bool(o.get("文件")) for o in 清单)
-    return {"专用结果": f"已保存 {已取} 份发票票面，{len(清单) - 已取} 份未取得", "票面清单": 清单}
+    return {"专用结果": f"已保存 {已取} 份发票票面，{len(清单) - 已取} 份未取得", "票面清单": 清单, "停批": 停批}
 
 
 def 浏览器下载目录():
@@ -972,6 +1053,8 @@ def 加载任务进度(进度文件, 输出目录):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--列功能", action="store_true")
     p.add_argument("--入口", help="已在财务共享中确认的星瀚业务根地址")
@@ -993,8 +1076,13 @@ def main():
     进度 = a.输出目录 / "星瀚任务清单.jsonl"
     已完, 附件历史 = 加载任务进度(进度, a.输出目录)
     浏览 = 会话(a.入口, a.配置)
-    浏览.清理多余技能窗口()
+    监控 = 批量进度(队列) if len(队列) > 1 else None
+    样本通过 = 监控 is None
     失败 = False
+    停批原因 = ""
+    if 监控:
+        浏览.批量 = True
+        监控.线程.start()
     try:
         for 任务 in 队列:
             序号 = sha256(json.dumps(任务, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -1003,21 +1091,37 @@ def main():
                 文件 = Path(成果["文件"])
                 if 文件.is_file() and 文件.parent.resolve() == a.输出目录.resolve() and sha256(文件.read_bytes()).hexdigest() == 成果["摘要"]:
                     print(json.dumps({**成果, "复用": True}, ensure_ascii=False), flush=True)
+                    if 监控:
+                        监控.完成项(任务, 成果)
                     continue
+            记录 = {"任务": 序号, "功能": 任务["功能"]}
+            阶段 = "执行任务"
+            项失败 = False
             try:
+                if not 样本通过:
+                    阶段 = "验证浏览器连接"
+                    监控.开始项(任务, 阶段)
+                    浏览.固定批量配置()
+                    阶段 = "验证星瀚业务页"
+                    监控.开始项(任务, 阶段)
+                    浏览.打开(*功能[任务["功能"]])
+                    阶段 = "单笔试跑"
+                if 监控:
+                    监控.开始项(任务, 阶段)
                 目录 = 凭证归档目录(a.输出目录, 任务) if 任务.get("下载原件") or 任务.get("保存票面") else None
                 数据 = 执行一项(浏览, 任务, a.输出目录, 附件历史.get(目录))
+                停批原因 = 数据.get("停批", "")
                 if 数据.get("专用结果"):
-                    记录 = {"任务": 序号, "功能": 任务["功能"], "结果": 数据["专用结果"]}
+                    记录["结果"] = 数据["专用结果"]
                     for 键 in ("原件清单", "票面清单"):
                         if 键 in 数据:
                             清单 = 记录[键] = 数据[键]
                             记入附件历史(附件历史.setdefault(目录, {}), 清单)
-                            失败 |= any(项.get("失败") for 项 in 清单)
+                            项失败 |= any(项.get("失败") for 项 in 清单)
                     if 合并 := 数据.get("合并阅读件"):
                         记录["合并阅读件"] = 合并
                         记入附件历史(附件历史.setdefault(目录, {}), [合并])
-                        失败 |= bool(合并.get("失败"))
+                        项失败 |= bool(合并.get("失败"))
                 else:
                     内容 = 数据.get("文件内容") or 生成工作簿(任务["功能"], 数据)
                     范围 = 任务.get("期间") or "_".join(任务.get(k, "") for k in ("开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止")).strip("_")
@@ -1026,27 +1130,53 @@ def main():
                     with 文件.open("xb") as f:
                         f.write(内容)
                     列数 = 数据["列数"] if "列数" in 数据 else len(数据["columns"])
-                    记录 = {"任务": 序号, "功能": 任务["功能"], "行数": 数据["total"], "列数": 列数,
-                          "文件": str(文件.resolve()), "摘要": sha256(内容).hexdigest()}
+                    记录.update({"行数": 数据["total"], "列数": 列数, "文件": str(文件.resolve()),
+                                 "摘要": sha256(内容).hexdigest()})
                     已完[序号] = 记录
-            except ValueError as e:
-                失败 = True
-                记录 = {"任务": 序号, "功能": 任务["功能"], "失败": str(e)}
-            except FileExistsError:
-                失败 = True
-                记录 = {"任务": 序号, "功能": 任务["功能"], "失败": "输出位置已有同名文件，请先核对现有成果"}
+            except (ValueError, FileExistsError) as 错误:
+                项失败 = True
+                记录["失败"] = ("输出位置已有同名文件，请先核对现有成果" if isinstance(错误, FileExistsError) else str(错误))
+                if isinstance(错误, 批次中断):
+                    停批原因 = 记录["失败"]
+            if not 样本通过 and (项失败 or 停批原因):
+                停批原因 = f"{阶段}未通过。{停批原因 or 记录.get('失败', '样本有未取得或未校验的附件')}"
+            if 停批原因:
+                记录["停批"] = 停批原因
+            失败 |= 项失败 or bool(停批原因)
             记录["范围"] = {k: v for k, v in 任务.items() if k != "功能" and v}
             try:
                 with 进度.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(记录, ensure_ascii=False) + "\n")
                 print(json.dumps(记录, ensure_ascii=False), flush=True)
+                if 监控:
+                    监控.完成项(任务, 记录, 已处理=not 停批原因)
+                    if 停批原因:
+                        监控.通知停批(停批原因)
             finally:
+                页号 = 浏览.页
                 try:
                     浏览.关闭()
-                finally:
-                    浏览.清理多余技能窗口()
+                except (OSError, ValueError) as 错误:
+                    if not 监控:
+                        raise
+                    print(f"本次会话 {浏览.前缀[2]} 的标签 {页号} 未确认关闭。{错误}", file=sys.stderr, flush=True)
+                    停批原因 = 停批原因 or "当前任务标签未确认关闭。请恢复原连接后仅核对本次自建标签。"
+                    失败 = True
+            if 停批原因:
+                break
+            样本通过 = True
+    except KeyboardInterrupt:
+        停批原因 = "用户停止本次批量，已登记成果保留"
+        失败 = True
+    except Exception:
+        停批原因 = "批次执行意外中断，已登记成果保留"
+        raise
     finally:
-        浏览.关闭()
+        try:
+            浏览.关闭()
+        finally:
+            if 监控:
+                监控.结束(停批原因)
     return int(失败)
 
 

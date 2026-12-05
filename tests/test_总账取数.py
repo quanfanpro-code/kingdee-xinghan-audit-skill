@@ -306,181 +306,170 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             ("close", "background", "1"), ("tab", "background", None),
         ])
 
-    def test_规划多余技能清理白名单与阈值边界(self):
-        import 星瀚查账
-
-        self.assertTrue(hasattr(星瀚查账, "规划多余技能清理"), "目前没有技能页超限规划")
-        规划 = 星瀚查账.规划多余技能清理
-        入口 = "https://example.invalid/ierp/"
-        业务页 = 入口 + "index.html?formId=gl_voucher"
-        普通页 = "https://personal.example.invalid/"
-        组列表 = [{"id": 9, "title": "opENcli Browser"}, {"id": 8, "title": "工作"}]
-        技能页 = [{"id": i, "url": 业务页} for i in range(1, 19)] + [
-            {"id": 19, "url": "https://other.invalid/imgsys-web/third/imgapprove/?userKey=sample"},
-            {"id": 20, "url": "https://other.invalid/rpa/free/preview/sample"},
-        ]
-        self.assertEqual(规划([{"id": 1, "tabs": 技能页}], 组列表, 入口),
-                         {"触发": False, "技能窗口数": 1, "技能标签数": 20, "待关窗口": [], "待关标签": []})
-
-        容器 = {"id": 21, "url": "chrome-extension://sample/idle.html#sample", "groupId": 9}
-        备用容器 = {"id": 22, "url": "chrome-extension://sample/idle.html?sample", "groupId": 9}
-        个人窗 = {"id": 90, "tabs": [
-            {"id": 70, "url": 普通页}, {"id": 71, "url": "about:blank", "groupId": 9},
-            {"id": 72, "url": "https://other.invalid/ierp/"},
-            {"id": 73, "url": "https://other.invalid/imgsys-web/third/imgapprove-other"},
-            {"id": 74, "url": "edge://newtab/"},
-            {"id": 75, "url": 业务页, "pendingUrl": 普通页},
-            {"id": 76, "url": "chrome-extension://sample/idle.html#mixed", "groupId": 9},
-        ]}
-        结果 = 规划([{"id": 1, "tabs": [*技能页, 容器, 备用容器]}, 个人窗], 组列表, 入口)
-        self.assertTrue(结果["触发"])
-        self.assertEqual((结果["技能标签数"], 结果["技能窗口数"]), (23, 1))
-        self.assertEqual(结果["待关窗口"], [])
-        self.assertCountEqual(结果["待关标签"], [*range(1, 21), 22, 76])
-
-        独立窗 = [{"id": i, "tabs": [{"id": i, "url": 业务页}]} for i in range(1, 22)]
-        个人空窗 = {"id": 91, "tabs": [{"id": 91, "url": "about:blank", "groupId": 8}]}
-        混合窗 = {"id": 92, "tabs": [
-            {"id": 93, "url": 普通页}, {"id": 94, "url": 业务页}, {"id": 95, "url": "about:blank"},
-        ]}
-        结果 = 规划([*独立窗, 个人窗, 个人空窗, 混合窗], 组列表, 入口)
-        self.assertTrue(结果["触发"])
-        self.assertEqual((结果["技能标签数"], 结果["技能窗口数"]), (23, 21))
-        self.assertCountEqual(结果["待关窗口"], range(1, 22))
-        self.assertEqual(结果["待关标签"], [94])
-
-    def test_清理多余技能窗口容错与受保护资源跳过(self):
-        from subprocess import CompletedProcess
-        from 星瀚查账 import 会话
-
-        self.assertTrue(hasattr(会话, "清理多余技能窗口"), "目前没有窗口清理入口")
-        入口 = "https://example.invalid/ierp/"
-        with patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]):
-            浏览 = 会话(入口, "样本配置")
-        支持业务页 = 入口 + "index.html?formId=gl_voucher"
-        窗口 = {
-            1: [{"id": 11, "url": 支持业务页}],
-            2: [{"id": 21, "url": "https://personal.example.invalid/"},
-                {"id": 22, "url": 支持业务页}, {"id": 23, "url": 支持业务页}],
-            3: [{"id": 31, "url": 支持业务页}, {"id": 32, "url": "about:blank"}],
-        }
-        调用 = []
-        活跃标签 = 22
-        活跃窗口 = 3
-        def 原生子进程(命令, *, capture_output, encoding, timeout, env):
-            self.assertEqual(命令[:3], ["样本OpenCLI", "--profile", "样本配置"])
-            self.assertNotIn("--session", 命令)
-            self.assertEqual(env["OPENCLI_WINDOW"], "background")
-            位置 = 命令.index("call")
-            self.assertEqual(命令[位置 - 1], "chrome")
-            方法, 原参数 = 命令[位置 + 1:]
-            参数 = json.loads(原参数)
-            调用.append((方法, 参数))
-            数据, 错误码 = None, None
-            if 方法 == "windows.getAll":
-                self.assertEqual(参数, [{"populate": True}])
-                数据 = [{"id": i, "tabs": 列表} for i, 列表 in 窗口.items()]
-            elif 方法 == "tabGroups.query":
-                self.assertEqual(参数, [{}])
-                数据 = 标签组数据
-            elif 方法 == "windows.remove":
-                if 参数[0] == 活跃窗口:
-                    错误码 = "managed_resource_conflict"
-                else:
-                    窗口.pop(参数[0])
-            elif 方法 == "tabs.remove":
-                标签 = 参数[0] if isinstance(参数[0], list) else 参数
-                if 活跃标签 in 标签:
-                    错误码 = "managed_resource_conflict"
-                else:
-                    for 列表 in 窗口.values():
-                        列表[:] = [项 for 项 in 列表 if 项["id"] not in 标签]
-            else:
-                self.fail(f"未预期的原生操作 {方法}")
-            结果 = {"ok": False, "error": {"code": 错误码}} if 错误码 else {"ok": True, "data": 数据}
-            return CompletedProcess(命令, int(bool(错误码)), json.dumps(结果), "")
-
-        标签组数据 = None
-        with patch("星瀚查账.run", side_effect=原生子进程):
-            self.assertFalse(浏览.清理多余技能窗口(阈值=3)["触发"])
-        self.assertEqual(set(窗口), {1, 2, 3})
-        调用.clear()
-        标签组数据 = []
-        with patch("星瀚查账.run", side_effect=原生子进程):
-            浏览.清理多余技能窗口(阈值=3)
-        self.assertEqual({i: [页["id"] for 页 in 列表] for i, 列表 in 窗口.items()}, {2: [21, 22], 3: [31, 32]})
-        self.assertEqual(调用[:5], [
-            ("windows.getAll", [{"populate": True}]), ("tabGroups.query", [{}]),
-            ("windows.remove", [1]), ("windows.remove", [3]), ("tabs.remove", [[22, 23]]),
-        ])
-        self.assertEqual(调用[5:], [("tabs.remove", [22]), ("tabs.remove", [23])])
-        # 批量关页遇到单个已消失标签（tab_gone）时，也应降级逐个清理其余泄漏标签。
-        窗口.clear()
-        窗口[2] = [{"id": 21, "url": "https://personal.example.invalid/"},
-                   {"id": 24, "url": 支持业务页}, {"id": 25, "url": 支持业务页}, {"id": 26, "url": 支持业务页}]
-        调用.clear()
-        def 已消失标签子进程(命令, *, capture_output, encoding, timeout, env):
-            位置 = 命令.index("call")
-            方法, 原参数 = 命令[位置 + 1:]
-            参数 = json.loads(原参数)
-            调用.append((方法, 参数))
-            if 方法 == "windows.getAll":
-                数据, 错误码 = [{"id": i, "tabs": 列表} for i, 列表 in 窗口.items()], None
-            elif 方法 == "tabGroups.query":
-                数据, 错误码 = [], None
-            elif 方法 == "tabs.remove":
-                标签 = 参数[0] if isinstance(参数[0], list) else 参数
-                if 24 in 标签:
-                    数据, 错误码 = None, "tab_gone"
-                else:
-                    for 列表 in 窗口.values():
-                        列表[:] = [项 for 项 in 列表 if 项["id"] not in 标签]
-                    数据, 错误码 = None, None
-            else:
-                self.fail(f"未预期的原生操作 {方法}")
-            结果 = {"ok": False, "error": {"code": 错误码}} if 错误码 else {"ok": True, "data": 数据}
-            return CompletedProcess(命令, int(bool(错误码)), json.dumps(结果), "")
-        with patch("星瀚查账.run", side_effect=已消失标签子进程):
-            浏览.清理多余技能窗口(阈值=2)
-        self.assertEqual([页["id"] for 页 in 窗口[2]], [21, 24])
-        self.assertEqual(调用[2:], [("tabs.remove", [[24, 25, 26]]), ("tabs.remove", [24]), ("tabs.remove", [25]), ("tabs.remove", [26])])
-        with patch("星瀚查账.run", side_effect=OSError("样本连接断开")):
-            self.assertFalse(浏览.清理多余技能窗口()["触发"])
-
-    def test_批量任务开始前和每项关页后检查技能窗口(self):
-        from subprocess import CompletedProcess
-        from 星瀚查账 import main
+    def 运行批次样本(self, *, 扩展在线=True, 业务页正确=True, 样本失败=False, 掉线=False, 单项失败=False,
+                    样本后错页=False, 暂时超时=False, 已有首项=False):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from subprocess import CompletedProcess, TimeoutExpired
+        from 星瀚查账 import main, 功能, 校验任务
 
         操作 = []
+        原有页 = set(range(21))
+        已关 = []
         def 子进程(命令, **参数):
-            if 命令[-1] == "close":
-                操作.append("关闭任务页")
-                return CompletedProcess(命令, 0, '{"ok": true, "data": null}', "")
-            self.assertEqual(命令[-2], "windows.getAll")
-            操作.append("检查窗口")
-            raise OSError("样本连接断开")
+            if "windows.getAll" in 命令:
+                操作.append("连接")
+                if not 扩展在线 or (掉线 and "样本乙" in 操作):
+                    数据 = {"ok": False, "error": {"code": "profile_disconnected"}}
+                else:
+                    数据 = {"ok": True, "data": [{"id": 1, "tabs": [
+                        {"id": i, "url": "https://example.invalid/ierp/"} for i in sorted(原有页)]}]}
+            elif "tabGroups.query" in 命令:
+                数据 = {"ok": True, "data": []}
+            elif "windows.remove" in 命令 or "tabs.remove" in 命令:
+                原有页.clear()
+                数据 = {"ok": True, "data": None}
+            elif 命令[-3:-1] == ["tab", "new"]:
+                操作.append("创建任务页")
+                数据 = {"ok": True, "data": {"page": "样本自建页"}}
+            elif 命令[-1] == "location.href":
+                操作.append("读取业务页")
+                数据 = {"ok": True, "data": ("https://example.invalid/ierp/index.html?formId=gl_rpt_accountbalance"
+                        if 业务页正确 and not (样本后错页 and "样本甲" in 操作)
+                        else "https://login.example.invalid/ierp/index.html?formId=gl_rpt_accountbalance")}
+            elif 命令[-1] == "document.title" and 暂时超时:
+                raise TimeoutExpired(命令, 参数["timeout"])
+            elif 命令[-1] == "document.title" and 掉线:
+                数据 = {"ok": False, "error": {"code": "profile_disconnected"}}
+            elif 命令[-1] == "close":
+                已关.append((命令, 参数["env"].get("OPENCLI_CLOSE_OWNED_TAB")))
+                if 掉线 and "样本乙" in 操作:
+                    self.assertIn("停批", 日志.getvalue())
+                数据 = {"ok": not (掉线 and "样本乙" in 操作),
+                        "data": None, "error": {"code": "profile_disconnected"}}
+            else:
+                self.fail(f"未预期的命令 {命令}")
+            return CompletedProcess(命令, 0, json.dumps(数据), "")
 
         def 执行(浏览, 任务, *参数):
-            操作.append(任务["组织"])
-            浏览.页 = "样本页"
-            if 任务["组织"] == "样本甲":
-                raise ValueError("样本业务失败")
+            组织 = 任务["组织"]
+            浏览.打开(*功能[任务["功能"]])
+            操作.append(组织)
+            if 样本失败 and 组织 == "样本甲":
+                raise ValueError("样本未取得有效结果")
+            if (掉线 or 暂时超时) and 组织 == "样本乙":
+                浏览.浏览器("eval", "--tab", 浏览.页, "document.title")
+            if 单项失败 and 组织 == "样本乙":
+                raise ValueError("个别凭证无权限")
             return {"专用结果": "样本业务完成"}
 
+        日志 = StringIO()
         with TemporaryDirectory() as 目录:
             路径 = Path(目录)
             清单 = 路径 / "样本任务.json"
-            清单.write_text(json.dumps([
-                {"功能": "科目余额表", "组织": 组织, "期间": "1999年3期"} for 组织 in ("样本甲", "样本乙")
-            ], ensure_ascii=False), encoding="utf-8")
-            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--任务", str(清单), "--输出目录", 目录]
-            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"),
+            输入 = [{"功能": "科目余额表", "组织": 组织, "期间": "1999年3期"}
+                  for 组织 in ("样本甲", "样本乙", "样本丙")]
+            清单.write_text(json.dumps(输入, ensure_ascii=False), encoding="utf-8")
+            if 已有首项:
+                原成果 = 路径 / "已取得的余额表.xlsx"
+                内容 = 样本工作簿(("科目", "余额"), ("银行存款", 12))
+                原成果.write_bytes(内容)
+                首项 = 校验任务(输入[0])
+                号码 = sha256(json.dumps(首项, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                旧记录 = {"任务": 号码, "功能": "科目余额表", "范围": {"组织": "样本甲"},
+                         "文件": str(原成果), "摘要": sha256(内容).hexdigest()}
+                (路径 / "星瀚任务清单.jsonl").write_text(json.dumps(旧记录, ensure_ascii=False) + "\n", encoding="utf-8")
+            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--配置", "样本配置",
+                  "--任务", str(清单), "--输出目录", 目录]
+            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"), redirect_stderr(日志),
                   patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]),
                   patch("星瀚查账.run", side_effect=子进程), patch("星瀚查账.执行一项", side_effect=执行)):
-                self.assertEqual(main(), 1)
-            结果 = [json.loads(行) for 行 in (路径 / "星瀚任务清单.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([结果[0]["失败"], 结果[1]["结果"]], ["样本业务失败", "样本业务完成"])
-        self.assertEqual(操作, ["检查窗口", "样本甲", "关闭任务页", "检查窗口", "样本乙", "关闭任务页", "检查窗口"])
+                状态 = main()
+            进度 = 路径 / "星瀚任务清单.jsonl"
+            结果 = [json.loads(行) for 行 in 进度.read_text(encoding="utf-8").splitlines()] if 进度.exists() else []
+        return 状态, 操作, 结果, 原有页, 已关, 日志.getvalue()
+
+    def test_批量先验证页面和首项且不清理原有标签(self):
+        状态, 操作, 结果, 原有页, 已关, _ = self.运行批次样本(单项失败=True)
+        self.assertEqual(状态, 1)
+        self.assertEqual(操作, ["连接", "创建任务页", "读取业务页", "样本甲",
+                               "创建任务页", "读取业务页", "样本乙", "创建任务页", "读取业务页", "样本丙"])
+        self.assertEqual([项["范围"]["组织"] for 项 in 结果], ["样本甲", "样本乙", "样本丙"])
+        self.assertEqual(原有页, set(range(21)))
+        self.assertEqual(len(已关), 3)
+        self.assertTrue(all(关闭 == "1" and "--session" in 命令 and "--window" in 命令
+                            for 命令, 关闭 in 已关))
+
+    def test_批量三验任一失败不派发后续任务(self):
+        for 参数, 已查组织数 in [({"扩展在线": False}, 0), ({"业务页正确": False}, 0), ({"样本失败": True}, 1)]:
+            with self.subTest(参数=参数):
+                状态, 操作, 结果, _, _, 日志 = self.运行批次样本(**参数)
+                self.assertEqual(状态, 1)
+                self.assertEqual(len([步骤 for 步骤 in 操作 if 步骤.startswith("样本")]), 已查组织数)
+                self.assertNotIn("样本乙", 操作)
+                self.assertIn("停批", 日志)
+                if 已查组织数:
+                    self.assertIn("样本未取得有效结果", 结果[-1]["失败"])
+
+    def test_批量掉线保留已完成记录并停止后续项(self):
+        状态, 操作, 结果, 原有页, _, 日志 = self.运行批次样本(掉线=True)
+        self.assertEqual(状态, 1)
+        self.assertNotIn("样本丙", 操作)
+        self.assertEqual([项["范围"]["组织"] for 项 in 结果], ["样本甲", "样本乙"])
+        self.assertEqual(结果[0]["结果"], "样本业务完成")
+        self.assertIn("profile_disconnected", 结果[1]["失败"])
+        self.assertEqual(原有页, set(range(21)))
+        self.assertIn("停批", 日志)
+
+    def test_批量续跑复用已核验的结果并用下一笔重新验收(self):
+        状态, 操作, 结果, _, _, _ = self.运行批次样本(已有首项=True)
+        self.assertEqual(状态, 0)
+        self.assertNotIn("样本甲", 操作)
+        self.assertEqual(操作[:4], ["连接", "创建任务页", "读取业务页", "样本乙"])
+        self.assertEqual([项["范围"]["组织"] for 项 in 结果], ["样本甲", "样本乙", "样本丙"])
+
+    def test_批量通过首项后遇业务页重定向也停批(self):
+        状态, 操作, 结果, _, _, 日志 = self.运行批次样本(样本后错页=True)
+        self.assertEqual(状态, 1)
+        self.assertNotIn("样本乙", 操作)
+        self.assertEqual(len(结果), 2)
+        self.assertIn("身份不符", 结果[-1]["失败"])
+        self.assertIn("停批", 日志)
+
+    def test_批量偶发超时且所选配置仍在线时继续(self):
+        状态, 操作, 结果, _, _, 日志 = self.运行批次样本(暂时超时=True)
+        self.assertEqual(状态, 1)
+        self.assertIn("样本丙", 操作)
+        self.assertIn("超时", 结果[1]["失败"])
+        self.assertNotIn("停批", 日志)
+
+    def test_批量进度按凭证计数并独立检查时间(self):
+        import 星瀚查账
+        self.assertTrue(hasattr(星瀚查账, "批量进度"), "入口尚无独立计时和凭证计数")
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        任务 = [{"功能": "凭证", "组织": "样本", "账簿": "主账簿", "期间": "2026年1期",
+                "凭证类型": "记", "凭证号": str(i), "附件": 附件}
+              for i in range(1, 11) for 附件 in ("影像", "回单")]
+        时钟 = [0]
+        日志 = StringIO()
+        with redirect_stderr(日志), patch("星瀚查账.monotonic", side_effect=lambda: 时钟[0]):
+            监控 = 星瀚查账.批量进度(任务)
+            监控.开始项(任务[0], "单笔试跑")
+            时钟[0] = 299
+            监控.按时汇报()
+            self.assertEqual(日志.getvalue(), "")
+            时钟[0] = 300
+            监控.按时汇报()
+            for 项 in 任务[:-1]:
+                监控.完成项(项, {})
+            self.assertEqual(len(日志.getvalue().splitlines()), 1)
+            监控.完成项(任务[-1], {})
+        事件 = [json.loads(行) for 行 in 日志.getvalue().splitlines()]
+        self.assertEqual([(项["事件"], 项["已处理"], 项["总数"]) for 项 in 事件],
+                         [("定时进度", 0, 10), ("数量进度", 10, 10)])
+        self.assertEqual(事件[0]["当前范围"]["凭证号"], "1")
 
     def test_加载任务进度忽略空行并读取有效记录(self):
         import 星瀚查账
@@ -516,6 +505,24 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         for 无效 in (b"", b"<html>sample</html>", PDF[:60], JPEG[:-20], TIFF[:-64]):
             with self.subTest(大小=len(无效)), self.assertRaises(ValueError):
                 校验(无效)
+
+    def test_已归档部分影像在确认掉线时保留且不再取后续文件(self):
+        from 星瀚查账 import 批次中断, 下载凭证影像
+
+        class 掉线页面(附件测试页面):
+            def 等待辅助(self, 类别, 动作, **参数):
+                if 动作 == "下载影像" and 参数["文件ID"] == "乙":
+                    self.下载.append("乙")
+                    raise 批次中断("当前工作配置断开")
+                return super().等待辅助(类别, 动作, **参数)
+
+        浏览 = 掉线页面()
+        with TemporaryDirectory() as 目录:
+            结果 = 下载凭证影像(浏览, self.附件任务, Path(目录), {})
+            self.assertEqual(浏览.下载, ["甲", "乙"])
+            self.assertEqual(结果["停批"], "当前工作配置断开")
+            self.assertEqual(len(结果["原件清单"]), 2)
+            self.assertTrue(Path(结果["原件清单"][0]["文件"]).is_file())
 
     def test_下载凭证影像归档合并和续跑复用(self):
         import 星瀚查账 as 查账
@@ -795,23 +802,16 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                         capture_output=True, encoding="utf-8", timeout=10)
                 self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_技能文档不含最小化启动误导并写明后台窗口规范(self):
-        import re
-
-        文档 = (脚本目录.parent / "SKILL.md").read_text(encoding="utf-8")
+    def test_技能文档写明后台验证及对话汇报(self):
+        文档 = (脚本目录.parent / "SKILL.md").read_text(encoding="utf-8-sig")
         后台段 = 文档.split("## 助手先准备 OpenCLI 和浏览器", 1)[1].split("## 从首页进入总账", 1)[0]
-        for 禁用项 in ("--start-minimized", "-WindowStyle Hidden"):
-            with self.subTest(禁用项=禁用项):
-                self.assertNotIn(禁用项.lower(), 文档.lower(), f"文档仍写有 {禁用项}")
-        命令组 = re.findall(r"\x60(opencli browser [^\x60\n]+)\x60", 后台段)
-        self.assertTrue(命令组)
-        for 命令 in 命令组:
-            self.assertIn("--window background", 命令)
-            self.assertNotRegex(命令, r"(?:^|\s)focus(?:\s|$)")
-        for 约束 in [r"OPENCLI_WINDOW=background", r"普通窗口.*最小化.*hidden", r"严禁.*focus",
-                   r"超过\s*20.*清理", r"用户个人网页.*保留", r"两种.*人工", r"验证码", r"hidden.*挂起"]:
+        for 约束 in ("OPENCLI_WINDOW=background", "--window background", "强制三验",
+                     "10 张凭证", "5 分钟", "任务对话", "本次自建标签", "验证码", "hidden"):
             with self.subTest(约束=约束):
-                self.assertRegex(后台段, 约束)
+                self.assertIn(约束, 后台段)
+        self.assertNotIn("--headless", 后台段)
+        self.assertNotIn("--start-minimized", 后台段)
+        self.assertNotIn("windows.remove", 后台段)
 
     def test_各前端等待过渡页且立即拒绝登录页或错表单(self):
         self.运行前端测试(r"""

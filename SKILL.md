@@ -19,24 +19,92 @@ description: "当用户需要用当前金蝶星瀚网页账号查总账、导出
 
 ## 助手先准备 OpenCLI 和浏览器
 
-接到线上查账任务时自行执行本节。用户指定 Edge 或 Chrome 就用指定的浏览器，未指定时优先用已连接且已登录财务门户的工作配置。已有一种可用就直接复用。仅整理本地文件时直接进入「单独整理本地文件时的合并工具」。
+**执行纪律。** 在 Windows 用 OpenCLI 的普通后台窗口。查账、探测和排障均设 OPENCLI_WINDOW=background，每条浏览器命令都显式带 --window background。保留用户焦点，严禁用前台模式、focus、强制结束 Edge 或按网址猜测标签归属。保持普通窗口，最小化或完全遮挡可能使页面处于 hidden 并暂停渲染。用户明确指定 Chrome 时沿用同一后台流程。
 
-**后台操作是执行约束。** OpenCLI 在用户办公窗口后方使用普通窗口，保留当前键盘焦点。请勿最小化 OpenCLI 后台窗口，也避免用全屏窗口完全遮挡，页面处于 `hidden` 时可能暂停渲染。
+1. **定位并选原配置。** 从本机取得已安装的 OpenCLI 完整路径，核对版本。用 doctor 检查 daemonRunning、extensionConnected 和 connectivity.ok 三项，再用 profile list 查哪一个工作配置在线。后续所有命令都显式带同一个配置。只有一个配置在线时，批量脚本也可以选定并固定该配置。确认配置属于用户指定的浏览器及本任务的登录环境。
+2. **只有连接缺失时才恢复。** 进程在线但原配置或扩展离线时，检查原配置和扩展，保留窗口。只在后台服务已确认异常且没有其他活动任务依赖它时重启该服务。Edge 已关时，请用户打开原工作配置一次，或按用户明确授权代开一次普通窗口。有效的登录直接复用。首次登录、登录过期或验证码由用户在原工作配置处理。条件恢复后由助手接续，无需用户重新下指令。登录信息留在浏览器内。Edge 完全退出后的自动冷启动不属于普通后台路径的验收范围。
+3. **准备缺失组件。** OpenCLI 入口失效时，优先用已安装 OpenCLIApp 的「系统」页修复。确实缺少时从[官方 Windows 下载页](https://opencli.info/download/)核对安装方法。工作配置缺少扩展时按[微软扩展安装说明](https://support.microsoft.com/zh-cn/edge/add-turn-off-or-remove-extensions-in-microsoft-edge)和 [OpenCLI 扩展页面](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)准备。已准备好的组件直接复用。
 
-查账、进门户、排障和读取页面状态都须设置 `OPENCLI_WINDOW=background`。手工执行时先在 PowerShell 设置 `$env:OPENCLI_WINDOW = 'background'`，每条 `opencli browser` 命令都显式带 `--window background`。页面操作绑定本任务专用会话和标签。严禁使用前台模式、执行 `focus` 或把 Edge 拉到前台检查。定位证据可查页面文字、控件选中状态和查询结果。
+### 进入财务共享并核对业务页
 
-脚本在批量开始前和每项关页后检查窗口及标签。技能标签数或纯技能窗口数超过 20 时，按白名单清理闲置残留，保留至多一个可识别的 OpenCLI 空闲容器标签，跳过活跃会话。用户个人网页和混合窗口里的个人空白页全部保留。含个人网页的窗口不会被整窗关闭。
+在技能目录执行以下 PowerShell 示例。示例中的本机路径、配置、门户和任务数据均由助手按当前任务替换。查到浏览器连接后仍要在同一配置核对财务共享工作台、星瀚首页及已确认的 /ierp/ 业务根地址。判断以当前标签的实际地址和页面内容为准。若见登录页、浏览器错误页或错业务页，报告具体卡点。已确认 hidden 且渲染停滞时，只请用户恢复普通窗口或移开全屏遮挡。
 
-1. **找到实际程序。** 在 Windows 用 `Get-Command opencli.cmd,opencli.exe -All -ErrorAction SilentlyContinue` 定位入口并用其完整路径运行 `--version`。用系统注册的应用路径或常见安装目录定位 `msedge.exe` 或 `chrome.exe`，同时检查当前用户安装目录。先运行 `opencli doctor`；已连通直接进入第 4 步。
-2. **只补缺少的部分。** OpenCLI 已装但入口失效时，用已装 OpenCLIApp 的「系统」页修复并重新定位。确实缺失时，由助手从[官方 Windows 下载页](https://opencli.info/download/)获取适配本机的桌面安装包，按发布页核对安装文件、运行安装并启动一次，在「系统」页安装或修复本机命令，然后实测版本。如果使用现有 Node.js 环境，可按[上游安装说明](https://github.com/jackwener/OpenCLI#quick-start)核对最低版本及包名 `@jackwener/opencli`，遵守宿主的安装位置规则。缺指定浏览器时，使用 Windows 软件包管理器精确查验 `Microsoft.Edge` 或 `Google.Chrome` 的来源并安装相应程序。遇到系统提权或组织策略限制时，说明具体阻碍，保留已完成的准备工作。
-3. **恢复未连接的浏览器。** 查选定浏览器的进程和工作配置中的 OpenCLI 扩展状态，保留已有普通窗口。初次部署时，在该配置按[微软扩展安装说明](https://support.microsoft.com/zh-cn/edge/add-turn-off-or-remove-extensions-in-microsoft-edge)或浏览器对应说明准备 [OpenCLI 扩展](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk)。仅在本机后台服务异常且没有其他活动任务依赖它时，执行 `opencli daemon restart` 并复检。浏览器尚未运行或配置仍未连通时，记录连接状态，待同一工作配置的普通窗口和扩展上线后续作。
-4. **验收连接，再访问门户。** 对当前版本的 `opencli doctor` 读取 `data.daemonRunning`、`data.extensionConnected`、`data.connectivity.ok`，三项均应为真。命令退出成功或外层 `ok` 为真不足以证明扩展在线。多配置时先 `opencli profile list`，用 `--profile` 在本次命令中明确指定目标配置，不改全局默认。为本次任务取唯一会话名，用 `opencli browser --session <会话名> --window background tab new` 建专用空白标签，取返回的 `data.page`，用 `opencli browser --session <会话名> --window background eval --tab <页面编号>` 实读浏览器身份。Edge 可核对 `navigator.userAgent.includes("Edg/")`；Chrome 可核对浏览器品牌信息中的 `Google Chrome`。空白页没有品牌信息时，在获准访问的普通网页复核。身份不符时重新选择配置；确认连接成功后，在同一会话打开用户提供的门户。仅汇报就绪或需要人处理的那一步，不把诊断输出交给用户解读。
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
+$env:OPENCLI_WINDOW = 'background'
+$OpenCli = (Get-Command -Name opencli.cmd,opencli.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1).Source
+if (-not $OpenCli) { throw 'OpenCLI 未安装或命令入口不可用' }
+& $OpenCli --version
+$诊断 = & $OpenCli doctor | ConvertFrom-Json
+if (-not ($诊断.data.daemonRunning -and $诊断.data.extensionConnected -and $诊断.data.connectivity.ok)) {
+    throw 'OpenCLI 尚未就绪，按原工作配置恢复后重验'
+}
+& $OpenCli profile list
 
-## 进入财务共享
+$工作配置 = '替换为已连接并核实的 Edge 工作配置名'
+$门户 = 'https://portal.example.invalid/'
+$会话 = 'xinghan-portal-' + [guid]::NewGuid().ToString('N')
+$后台 = @('--profile', $工作配置, 'browser', '--session', $会话, '--window', 'background')
+$新页 = & $OpenCli @后台 tab new $门户 | ConvertFrom-Json
+if (-not ($新页.ok -and $新页.data.page)) { throw '未取得本次任务自建标签' }
+$标签 = $新页.data.page
+& $OpenCli @后台 state --tab $标签
+& $OpenCli @后台 eval --tab $标签 'JSON.stringify({edge:navigator.userAgent.includes("Edg/"), url:location.href, title:document.title})'
+```
 
-1. 在已确认的工作配置运行 `opencli browser --session <会话名> --window background open "<门户地址>"`，核对工作台和「财务共享」卡片。多配置时沿用已选的 `--profile`。两种情况需要一次性请用户人工处理。门户会话过期时，请用户登录并完成验证码。确认 OpenCLI 后台窗口被最小化或完全遮挡，且页面为 `hidden` 并出现渲染挂起时，请用户将其恢复为普通窗口或移开全屏遮挡。处理后沿用原工作配置继续。密码、Cookie 和下载票据仅由用户或系统在原界面处理。
-2. 点「财务共享」进入金蝶首页。有些门户会另开标签页。识别刚打开的业务页面，确认首页九宫格存在，再操作。出现空白页、过期标签编号或扩展掉线时，重新确认本会话页面和登录状态，再恢复原组织、期间与凭证。
-3. 使用 OpenCLI 的 `browser eval` 在任务后台标签读取当前表单或最上层弹窗。查询或开窗后等待目标表头、筛选摘要或弹窗标题出现。脚本关闭任务时为 OpenCLI 设置 `OPENCLI_CLOSE_OWNED_TAB=1`，由浏览器扩展确认关闭本次任务自建标签。手工排障时也用相同关闭方式。
+在专用标签定位「财务共享」。先读卡片实际链接或已核实的页面跳转，用同一配置在本次标签打开。门户的卡片会另开标签时，确认新页确由本次卡片打开并登记其身份。可取得业务入口时优先用 OpenCLI 在原自建标签打开，以便收尾时只释放它。取得实际业务根地址后，用以下命令回读页面标题、地址和首页菜单。临时授权跳转入口由浏览器处理，传给固定脚本的业务根地址只保留协议、实际主机及 /ierp/。
+
+```powershell
+$业务根 = 'https://xinghan.example.invalid/ierp/'
+& $OpenCli @后台 open --tab $标签 $业务根
+& $OpenCli @后台 state --tab $标签
+```
+
+校对完成或退出排障，在同一会话关闭本次自建标签。对已确认由本次操作创建的其他标签，按本次登记的标签编号关闭。用户原有标签与其他任务标签保持打开。
+
+```powershell
+$原关闭设置 = $env:OPENCLI_CLOSE_OWNED_TAB
+try {
+    $env:OPENCLI_CLOSE_OWNED_TAB = '1'
+    & $OpenCli @后台 close
+} finally {
+    $env:OPENCLI_CLOSE_OWNED_TAB = $原关闭设置
+}
+```
+
+### 三验开跑与断点续跑
+
+正式入口收到多项任务时，**在脚本内强制三验**。先确认固定配置可连接，再读取本次实际业务页，核对源站和目标表单，最后跑首项待执行任务并核对结果。核实条件、结果以及预期取得的附件，明确无附件以页面业务返回为据。首项通过后计入本批，继续串行派发；三验失败时下一项不派发。手工试跑结果、历史文件或口头确认均不能代替本次三验。
+
+```powershell
+$Python = 'C:\已核实的Python安装目录\python.exe'
+$入口脚本 = Join-Path (Get-Location).Path 'scripts\星瀚查账.py'
+$试跑清单 = 'C:\本次任务目录\单笔只读任务.json'
+$批量清单 = 'C:\本次任务目录\正式任务.json'
+$交付目录 = 'C:\本次任务目录\已归档'
+
+# 需要单独演练时，使用一笔凭证的只读查看任务并核对实际返回。
+& $Python -X utf8 $入口脚本 --入口 $业务根 --配置 $工作配置 --任务 $试跑清单 --输出目录 $交付目录
+if ($LASTEXITCODE -ne 0) { throw '单笔演练失败，请查实际业务页和试跑记录' }
+
+# 在 Agent 的后台任务中运行以下命令，使用新的进度日志保留本批事件。
+$运行编号 = [guid]::NewGuid().ToString('N')
+$监控日志 = Join-Path (Split-Path -Parent $批量清单) "星瀚批量进度_$运行编号.log"
+Write-Output $监控日志
+& $Python -X utf8 $入口脚本 --入口 $业务根 --配置 $工作配置 --任务 $批量清单 --输出目录 $交付目录 2>&1 |
+    ForEach-Object { Add-Content -LiteralPath $监控日志 -Value $_.ToString() -Encoding UTF8 }
+exit $LASTEXITCODE
+```
+
+批次遇到已确认的连接掉线或业务页身份失效时，固定入口记录当前项、停止后续队列并保存已登记成果。超时先核对原配置连接及页面状态。确认为单张缺件或文件问题时，在清单登记个别失败。恢复原配置和登录后，按原入口、范围、任务清单和输出目录重新运行，多项任务会重新三验并复用校验一致的结果。排障只使用自己的会话及受托业务页面。绕过正式入口自行跑系统命令、OpenCLI 或另写批量脚本，正式入口的检查无法拦截。
+
+### 进度必须发到任务对话
+
+- 用 Agent 的后台任务功能启动批量。当前负责与用户对话的 Agent 持续查看进度输出。用后台任务返回的本次日志路径运行 `Get-Content -LiteralPath $监控日志 -Encoding UTF8 -Tail 30`，找出尚未转发的进度事件。短时查看或等待新事件，每次等待最多 30 秒，并将下一次检查安排在 5 分钟汇报期限内。ZCode 可用支持后台执行的 Bash 并短时查看任务输出，面向用户的消息由当前任务对话发出。
+- 脚本在诊断输出产生「数量进度」「定时进度」「停批」「批次结束」事件，普通任务结果继续走标准输出。每新增完成 10 张凭证或距上次对话汇报满 5 分钟，先到先在对话里发一次。一个凭证的全部请求项有结果才算一张。同一张的影像、票面和回单不重复计数。汇报已处理数、总数、取得附件数、失败数和当前进展。
+- 第一张仍在跑也要按时汇报。读当前范围及阶段，再核对任务日志与实际文件写入。正在取大附件时报告已写入的数量。没有进展时报告卡点。有停批事件立即向用户发消息，正常结束也发汇总。只有用户任务对话里的实际消息才算交付进度，终端和文件供取证与接续。
+- 用户要求停止时只停止本次后台任务，保留原 Edge 会话、文件与清单。收尾只处理本次可确认归属的标签。
 
 ## 从首页进入总账
 
@@ -115,4 +183,4 @@ python -m unittest discover -s tests -v
 
 ## 验证范围
 
-最新批量稳定性、跨公司切换与后台窗口治理验收见 [批量稳定性与后台窗口治理复核](docs/reviews/2026-12-04-批量稳定性与后台窗口治理-review.md)。此前端到端回归与连续多凭证影像下载验收见 [独立复核与能力补齐记录](docs/reviews/2026-12-03-独立复核与能力补齐-review.md)，总账目录与接口复核见 [总账网页复核](docs/reviews/2026-12-03-总账网页复核.md)、[接口替换复核](docs/reviews/2026-12-03-接口替换复核.md) 与 [首次独立复核记录](docs/reviews/2026-12-02-独立复核-review.md)。发票预览、回单联查和原件文件分别核对。
+此前批量稳定性、跨公司切换与窗口运行方式的实测见 [批量稳定性与后台窗口治理复核](docs/reviews/2026-12-04-批量稳定性与后台窗口治理-review.md)。此前端到端回归与连续多凭证影像下载验收见 [独立复核与能力补齐记录](docs/reviews/2026-12-03-独立复核与能力补齐-review.md)，总账目录与接口复核见 [总账网页复核](docs/reviews/2026-12-03-总账网页复核.md)、[接口替换复核](docs/reviews/2026-12-03-接口替换复核.md) 与 [首次独立复核记录](docs/reviews/2026-12-02-独立复核-review.md)。发票预览、回单联查和原件文件分别核对。

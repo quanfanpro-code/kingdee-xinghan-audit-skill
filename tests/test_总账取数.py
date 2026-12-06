@@ -429,7 +429,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         状态, 操作, 结果, 原有页, _, 日志 = self.运行批次样本(掉线=True)
         self.assertEqual(状态, 1)
         self.assertNotIn("样本丙", 操作)
-        self.assertEqual([项["范围"]["组织"] for 项 in 结果], ["样本甲", "样本乙"])
+        self.assertEqual([项["范围"]["组织"] for 项 in 结果 if "补充" not in 项], ["样本甲", "样本乙"])
         self.assertEqual(结果[0]["结果"], "样本业务完成")
         self.assertIn("profile_disconnected", 结果[1]["失败"])
         self.assertEqual(原有页, set(range(21)))
@@ -1296,8 +1296,10 @@ assert.deepEqual(await 动作('查回单文件', {编号}), {完成: true, 文�
                 状态 = main()
             记录 = [json.loads(行) for 行 in (路径 / "星瀚任务清单.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(状态, 1)
-        self.assertEqual([项["结果"] for 项 in 记录], ["样本业务完成"])
+        self.assertEqual([项["结果"] for 项 in 记录 if "补充" not in 项], ["样本业务完成"])
         self.assertIn("未确认关闭", 日志.getvalue())
+        # 停批原因必须写进清单，换助手接续时才能看到上次为什么停。
+        self.assertTrue(any("标签未确认关闭" in 项.get("停批", "") for 项 in 记录))
 
     def test_凭证影像入口按响应识别并移除弹窗(self):
         self.运行前端测试(r"""

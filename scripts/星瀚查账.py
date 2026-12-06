@@ -934,18 +934,6 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
     return {"专用结果": f"已保存 {已取} 份发票票面，{len(清单) - 已取} 份未取得", "票面清单": 清单, "停批": 停批}
 
 
-def 浏览器下载目录():
-    import winreg
-
-    目录标记 = "{374DE290-123F-4565-9164-39C4925E467B}"
-    路径 = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 路径) as key:
-            return Path(os.path.expandvars(winreg.QueryValueEx(key, 目录标记)[0]))
-    except OSError:
-        return Path.home() / "Downloads"
-
-
 def 校验轻分析工作簿(内容):
     """逐行核对轻分析工作簿，只剔除多列表格开头的单值报表题名。"""
     非空 = lambda 行: [值 for 值 in 行 if 值 is not None and 值 != ""]

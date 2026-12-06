@@ -701,6 +701,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         PNG = 样本图片("PNG")
 
         class 报账发票页面:
+            入口 = "https://example.invalid/ierp/"
             文件 = {"00001": [PDF], "00002": [PNG, PDF], "00003": [PNG],
                   "00004": [PDF, b"<html>sample</html>"]}
 
@@ -743,6 +744,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             文件 = Path(首次["文件"])
             self.assertEqual(文件.read_bytes(), PDF)
             self.assertEqual((首次["来源"], 首次["页数"], 首次["摘要"]), ("报账发票 PDF", 1, sha256(PDF).hexdigest()))
+            self.assertEqual(首次["来源主机"], "example.invalid")
             记入附件历史(历史, [首次])
             复用, 多份, 单图, 无效 = 保存发票票面(浏览, 任务, 根, 历史)["票面清单"]
             self.assertTrue(复用["复用"])
@@ -761,6 +763,29 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             损坏, = 保存发票票面(浏览, 只取一张, 根, 历史)["票面清单"]
             self.assertIn("不再与清单一致", 损坏["失败"])
             self.assertEqual(文件.read_bytes(), b"modified sample")
+
+    def test_网页票面清单记录来源主机(self):
+        from 星瀚查账 import 保存发票票面
+
+        class 网页票面页面:
+            入口 = "https://example.invalid/ierp/"
+
+            def 等待辅助(self, 类别, 动作, **参数):
+                assert 类别 == "发票票面"
+                if 动作 == "读取发票清单":
+                    return {"完成": True, "票号": ["00001"]}
+                if 动作 == "打开票面":
+                    return {"完成": True, "地址": "https://viewer.example.invalid/rpa/free/preview/sample"}
+                assert 动作 == "关闭票面"
+                return {"完成": True}
+
+        任务 = {**self.附件任务, "附件": "发票", "保存票面": True}
+        with TemporaryDirectory() as 临时目录, TemporaryDirectory() as 源目录:
+            源 = Path(源目录) / "网页票面.pdf"
+            源.write_bytes(样本PDF())
+            with patch("星瀚查账.读取票面文件", return_value=源):
+                项, = 保存发票票面(网页票面页面(), 任务, Path(临时目录), {})["票面清单"]
+        self.assertEqual((项["来源"], 项["来源主机"], 项["页数"]), ("网页票面 PDF", "viewer.example.invalid", 1))
 
     def test_影像查看页空文件组按来源区分业务回报与失败(self):
         import 星瀚查账 as 查账

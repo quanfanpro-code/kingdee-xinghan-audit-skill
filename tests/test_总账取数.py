@@ -560,6 +560,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertIn("样本暂未下载", 首批[1]["失败"])
             self.assertIn("失败", 首次["合并阅读件"])
             self.assertEqual(Path(首批[0]["文件"]).name, "样本组织_2026年_第07期_记字00123号_样本账簿_附件01.jpg")
+            self.assertEqual(首批[0]["来源主机"], "viewer.example.invalid")
             self.assertEqual(Path(首批[2]["文件"]).read_bytes(), 浏览.文件["丙"])
             self.assertEqual(首批[2]["摘要"], sha256(浏览.文件["丙"]).hexdigest())
             self.assertEqual([首批[0]["页数"], 首批[2]["页数"]], [1, 1])
@@ -576,6 +577,8 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertEqual([项["序号"] for 项 in 重试["原件清单"]], [1, 2, 3])
             self.assertEqual(重试["原件清单"][1]["编号"], 首批[1]["编号"])
             self.assertTrue(重试["原件清单"][0]["复用"])
+            # 续跑复用的条目同样要带来源主机，交付清单里每份原件都能查到来源。
+            self.assertEqual(重试["原件清单"][0]["来源主机"], "viewer.example.invalid")
             合并 = 重试["合并阅读件"]
             合并文件 = Path(合并["文件"])
             self.assertEqual(合并文件.name, "样本组织_2026年_第07期_记字00123号_样本账簿_合并阅读件.pdf")
@@ -840,6 +843,8 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         self.assertEqual(核对(样本工作簿(("客户", "金额"), ("客户甲", 1), ("客户乙", 2), ("筛选：组织甲",))), (3, 2, True))
         self.assertEqual(核对(样本工作簿(("客户", "金额"), ("本期", "累计"), ("客户甲", 1), ("客户乙", 2))), (3, 2, True))
         self.assertEqual(核对(样本工作簿(("客户",), ("客户甲", 1), ("客户乙", 2))), (1, 2, True))
+        # 首个数据行只是缺数字单元格时不是多层表头，不得误报。
+        self.assertEqual(核对(样本工作簿(("客户", "金额"), ("客户甲", None), ("客户乙", 2))), (2, 2, False))
         for 无效 in (数据[:100], 样本工作簿(("客户",)), 样本工作簿(("客户",), (None,)),
                    样本工作簿((None,), (None,)), 样本工作簿((1, 2), (3, 4))):
             with self.subTest(大小=len(无效)), self.assertRaises(ValueError):

@@ -959,6 +959,10 @@ def 校验轻分析工作簿(内容):
             待定行数 = 0      # 其后的单值行数；出现多值行时与单值首行一并按题名丢弃。
             表头 = None
             正文行数 = 列数 = 0
+            首个正文行 = None
+            表头后单值行 = False
+            正文含数字 = False
+            含数字 = lambda 行: any(isinstance(值, (int, float)) and not isinstance(值, bool) for 值 in 行)
             for 行 in 页.values:
                 有效 = 非空(行)
                 if not 有效:
@@ -966,6 +970,12 @@ def 校验轻分析工作簿(内容):
                 列数 = max(列数, len(行))
                 if 表头 is not None:
                     正文行数 += 1
+                    if len(有效) == 1 and len(非空(表头)) > 1:
+                        表头后单值行 = True
+                    if 首个正文行 is None:
+                        首个正文行 = 行
+                    if 含数字(行):
+                        正文含数字 = True
                 elif len(有效) == 1:
                     if 单值首行 is None:
                         单值首行 = 行
@@ -984,7 +994,13 @@ def 校验轻分析工作簿(内容):
                 raise ValueError("轻分析工作簿只有表头，没有数据行")
             if not any(isinstance(值, str) and 值.strip() for 值 in 表头):
                 raise ValueError("轻分析工作簿的表头行没有可核对的文字列名")
-            return {"文件内容": 内容, "total": 正文行数, "列数": 列数}
+            # 行数由文件自算，页面侧不提供可核对的总数；以下三种版式算出的行数不可靠，只标注不阻断。
+            表头含数字 = 含数字(表头)
+            疑似多层表头 = (not 表头含数字 and 首个正文行 is not None
+                          and not 含数字(首个正文行) and 正文含数字)
+            return {"文件内容": 内容, "total": 正文行数, "列数": 列数,
+                    "行数依据": "文件自算，未与页面总数交叉核对",
+                    "行数待核": 表头含数字 or 疑似多层表头 or 表头后单值行}
         finally:
             book.close()
     except (BadZipFile, ParseError, KeyError, OSError) as 错误:
@@ -1169,6 +1185,9 @@ def main():
                     列数 = 数据["列数"] if "列数" in 数据 else len(数据["columns"])
                     记录.update({"行数": 数据["total"], "列数": 列数, "文件": str(文件.resolve()),
                                  "摘要": sha256(内容).hexdigest()})
+                    if 数据.get("行数依据"):
+                        记录["行数依据"] = 数据["行数依据"]
+                        记录["行数待核"] = 数据["行数待核"]
                     已完[序号] = 记录
             except (ValueError, FileExistsError) as 错误:
                 项失败 = True

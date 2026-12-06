@@ -791,22 +791,30 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         import 星瀚查账
         校验 = getattr(星瀚查账, "校验轻分析工作簿", None)
         self.assertIsNotNone(校验, "缺少轻分析工作簿校验")
+
+        def 核对(内容):
+            结果 = 校验(内容)
+            return 结果["total"], 结果["列数"], 结果["行数待核"]
+
         数据 = 样本工作簿(("核算组织", "客户", "金额"), ("组织甲", "客户甲", 1), ("组织甲", "客户乙", 2))
-        self.assertEqual(校验(数据), {"文件内容": 数据, "total": 2, "列数": 3})
+        self.assertEqual(核对(数据), (2, 3, False))
+        self.assertEqual(校验(数据)["行数依据"], "文件自算，未与页面总数交叉核对")
         带题名 = 样本工作簿(("样本报表",), ("客户", "金额"), ("客户甲", 1))
-        self.assertEqual(校验(带题名), {"文件内容": 带题名, "total": 1, "列数": 2})
+        self.assertEqual(核对(带题名), (1, 2, False))
         # 范围元数据只写 A1 的原生文件仍含完整正文，须按实际使用的单元格读取。
-        A1范围 = 范围元数据为A1(带题名)
-        self.assertEqual(校验(A1范围), {"文件内容": A1范围, "total": 1, "列数": 2})
-        self.assertEqual(校验(范围元数据为A1(数据)), {"文件内容": 范围元数据为A1(数据), "total": 2, "列数": 3})
+        self.assertEqual(核对(范围元数据为A1(带题名)), (1, 2, False))
+        self.assertEqual(核对(范围元数据为A1(数据)), (2, 3, False))
         # 前导空列照原表计入工作表宽度，多列表格仍按首个多值行取表头。
         前导空列 = 样本工作簿((None, "客户", "金额"), (None, "客户甲", 1), (None, "客户乙", 2))
-        self.assertEqual(校验(前导空列), {"文件内容": 前导空列, "total": 2, "列数": 3})
+        self.assertEqual(核对(前导空列), (2, 3, False))
         # 单有效列（含前导空列）按单列表格处理，不再因反复剔除题名而越界。
         单列 = 样本工作簿((None, "一列标题"), (None, "一列值"))
-        self.assertEqual(校验(单列), {"文件内容": 单列, "total": 1, "列数": 2})
-        A1单列 = 范围元数据为A1(单列)
-        self.assertEqual(校验(A1单列), {"文件内容": A1单列, "total": 1, "列数": 2})
+        self.assertEqual(核对(单列), (1, 2, False))
+        self.assertEqual(核对(范围元数据为A1(单列)), (1, 2, False))
+        # 三种会算错的版式必须标注待核，行数与改动前一致，证明没有改算法。
+        self.assertEqual(核对(样本工作簿(("客户", "金额"), ("客户甲", 1), ("客户乙", 2), ("筛选：组织甲",))), (3, 2, True))
+        self.assertEqual(核对(样本工作簿(("客户", "金额"), ("本期", "累计"), ("客户甲", 1), ("客户乙", 2))), (3, 2, True))
+        self.assertEqual(核对(样本工作簿(("客户",), ("客户甲", 1), ("客户乙", 2))), (1, 2, True))
         for 无效 in (数据[:100], 样本工作簿(("客户",)), 样本工作簿(("客户",), (None,)),
                    样本工作簿((None,), (None,)), 样本工作簿((1, 2), (3, 4))):
             with self.subTest(大小=len(无效)), self.assertRaises(ValueError):
@@ -852,8 +860,10 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             # 下载记录指向甲目录的绝对路径；默认目录乙有同名旧表，仍只读甲目录那一个。
             浏览 = 导出页面(地址, str(本次))
             with patch("星瀚查账.浏览器下载目录") as 默认目录:
-                self.assertEqual(导出轻分析(浏览, {}), {"文件内容": 成果, "total": 2, "列数": 2})
+                结果 = 导出轻分析(浏览, {})
             默认目录.assert_not_called()
+            self.assertEqual(结果["文件内容"], 成果)
+            self.assertEqual((结果["total"], 结果["列数"], 结果["行数待核"]), (2, 2, False))
             self.assertEqual(旧文件.read_bytes(), 旧内容)
             self.assertEqual(浏览.等待下载,
                              [(("wait", "download", 地址, "--tab", "样本标签", "--timeout", "30000"), 40)])
@@ -917,7 +927,8 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                     return {"filename": str(文件), "url": 地址, "state": "complete", "downloaded": True}
 
             with patch("星瀚查账.sleep", side_effect=下载落盘):
-                self.assertEqual(导出轻分析(导出页面(), {}), {"文件内容": 成果, "total": 2, "列数": 2})
+                结果 = 导出轻分析(导出页面(), {})
+            self.assertEqual((结果["total"], 结果["列数"], 结果["行数待核"]), (2, 2, False))
             self.assertEqual(次数, 1)
 
     def test_轻分析确认后回读本次导出的精确地址(self):

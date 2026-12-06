@@ -372,7 +372,10 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         const check = 设置要求();
         if (check?.错误) return check;
         if (!check?.完成 || check.待设置.length) return 失败("筛选条件未全部生效，停止本次查询");
-        if (类别 === "树形列表" || 类别 === "专用") {
+        if (类别 === "树形列表") {
+            return 成功({专用结果: "已打开模式凭证清单。该固定入口只打开清单页面，未完成指定组织范围的导出"});
+        }
+        if (类别 === "专用") {
             return 成功({专用结果: "已打开对应页面。使用该页提供的只读清单查看可用记录"});
         }
         const current = window.__星瀚取数;
@@ -388,7 +391,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
                 /\/form\/(?:batchInvokeAction|invokeAction)\.do$/.test(u.pathname)) {
                 const 影像 = kind === "imagereview" && !任务.下载原件 ? st.附件 : null;
                 if (影像 && !response.ok) {
-                    影像.结果 = response.status === 403 ? "当前账号未取得该影像的访问权限" : "金蝶未完成影像查询";
+                    影像.错误 = response.status === 403 ? "当前账号未取得该影像的访问权限" : "金蝶未完成影像查询";
                     return response;
                 }
                 if (!response.ok) st.错误 = "查询接口返回异常状态 " + response.status;
@@ -428,7 +431,12 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
     }
 
     function 进度() {
-        if (类别 === "树形列表" || 类别 === "专用") {
+        if (类别 === "树形列表") {
+            const 暂无 = document.body.innerText.includes("暂无数据");
+            return 成功({专用结果: (暂无 ? "模式凭证清单显示暂无数据。" : "模式凭证清单已打开。") +
+                "该固定入口未完成指定组织范围的导出，清单内容请按页面自身条件核对"});
+        }
+        if (类别 === "专用") {
             return 成功({专用结果: document.body.innerText.includes("暂无数据") ? "当前清单显示暂无数据" : "清单已打开"});
         }
         const s = window.__星瀚取数;
@@ -630,6 +638,13 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
                 const 期间 = String(r[keys.period_name] || "").replace("第", "").replace(/年0+/, "年");
                 if (r[keys.org_name] === 任务.组织 && r[keys.booktype_name] === 任务.账簿 && 期间 === 任务.期间 &&
                     r[keys.vouchertype_name] === 任务.凭证类型 && String(r[keys.billno]) === 任务.凭证号) {
+                    // 显式日期任务下，附件也要核对目标行的实际记账日期，判断与结果查询一致。
+                    if (任务.起日 && 任务.止日) {
+                        const 值 = r[keys.bookeddate];
+                        const 日期 = String(Array.isArray(值) ? 值[0] : 值 || "").slice(0, 10);
+                        if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(日期)) return 失败("无法核对目标凭证的记账日期");
+                        if (日期 < 任务.起日 || 日期 > 任务.止日) return 失败("目标凭证记账日期超出本次约定区间");
+                    }
                     hit.push({p, i, id: r[keys.gl_voucher_id], 行键: r[keys.rk]});
                 }
             }
@@ -665,8 +680,20 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
             文字(row.querySelector('td[data-code="org_name"]')) !== 任务.组织) return 失败("列表显示的选中行身份与目标凭证不符");
         const box = row.querySelector('input[type="checkbox"]');
         if (!box) return 失败("目标凭证没有可读的选择标记");
-        if (!box.checked) {
-            if (!window.__星瀚页面接口?.勾选行(row, box)) return 失败("当前凭证未提供可核对的行选择接口");
+        // 必须用表格模型证明目标行键已选且其余选中都属于同一凭证；模型读不到或选中集为空都不能推断已选。
+        const 表 = window.__星瀚页面接口?.组件?.(box, q => typeof q.primaryKey === "function" &&
+            Array.isArray(q.dataSource) && Array.isArray(q.rowSelection?.value) &&
+            typeof q.rowSelection.onChange === "function");
+        if (!表) return 失败("无法读取表格的选中状态，不能确认目标凭证已选");
+        const 允许 = new Set(s.附件.行键组);
+        const 已选 = 表.rowSelection.value.map(String);
+        if (!已选.includes(String(hit.行键)) || !已选.every(k => 允许.has(k))) {
+            const 目标行 = 表.dataSource.filter(r => 允许.has(String(表.primaryKey(r))));
+            if (!目标行.length || 表.rowSelection.isDisabled?.(目标行[0])) {
+                return 失败("列表当前选中包含其他凭证，且无法安全重选到目标凭证");
+            }
+            const 键组 = 目标行.map(r => 表.primaryKey(r));
+            表.rowSelection.onChange(键组, 键组[键组.length - 1], 目标行, "check");
             return null;
         }
         return 成功({});
@@ -726,7 +753,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
             if (v.includes("没有关联的电子回单")) state.结果 = "当前凭证的上游单据没有关联电子回单";
             if (/无影像|没有影像/.test(v) && !state.结果) state.结果 = "当前凭证的影像入口提示无影像";
             if (/没有关联的发票|没有关联发票|未关联发票|无关联发票|未获取到有效发票信息|没有获取到有效发票信息|无有效发票信息/.test(v) && !state.结果) state.结果 = "该凭证无关联发票";
-            if (/无访问权限|没有(?:访问)?权限|无权限/.test(v)) state.结果 = "当前账号未取得该附件的访问权限";
+            if (/无访问权限|没有(?:访问)?权限|无权限/.test(v)) state.错误 = "当前账号未取得该附件的访问权限";
         }
         if (n.a === "showForm") {
             if (v.includes('"formId":"sim_vatinvoice"')) state.结果 = "已打开当前凭证的发票查询，原件下载需核对当前票面提供的入口";
@@ -784,6 +811,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         case "附件入口": return 附件入口();
         case "附件结果": {
             const state = window.__星瀚取数?.附件;
+            if (state?.错误) return 失败(state.错误);
             return state?.结果 ? 成功({专用结果: state.结果}) : null;
         }
         case "轻分析菜单":

@@ -149,9 +149,16 @@ async function (动作, 参数) {
         }
         const 树 = window.__星瀚归档原件.树;
         if (!树) return null;
+        const 组 = 递归查找(树, o => /^凭证-回单\s*\([0-9]+\)$/.test(o.text || ""));
         const 条目 = 回单条目(window.__星瀚归档原件);
         if (条目.some(o => !o.编号 || !o.名称) || new Set(条目.map(o => o.编号)).size !== 条目.length) {
             return 错误("归档回单条目缺少可区分的身份");
+        }
+        // 分组声明数量与实际载入的子项必须一致；声明来自同一响应，不符即按未取全处理。
+        const 短缺 = 组.find(g => Number(g.text.match(/\(([0-9]+)\)/)[1]) !== (g.children || []).length);
+        if (短缺) {
+            const 声明 = 短缺.text.match(/\(([0-9]+)\)/)[1];
+            return 错误(`回单分组「${短缺.text}」声明 ${声明} 条，实际载入 ${(短缺.children || []).length} 条，回单未取全`);
         }
         return 完成({条目: 条目.map(({编号, 名称, 分组}) => ({编号, 名称, 分组}))});
     }

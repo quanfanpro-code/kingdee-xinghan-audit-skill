@@ -66,6 +66,8 @@ def 校验任务(输入):
         raise ValueError("任务含固定入口未支持的条件：" + "、".join(sorted(未知字段)))
     任务 = {k: v.strip() if isinstance(v, str) else v for k, v in 输入.items()}
     名称 = 任务.get("功能", "")
+    if not isinstance(名称, str):
+        raise ValueError("功能须以文本填写单项功能名称")
     名称 = 别名.get(名称, 名称)
     if 名称 not in 功能:
         raise ValueError("功能不在总账目录中")
@@ -82,13 +84,48 @@ def 校验任务(输入):
     if not 任务.get("组织"):
         raise ValueError("请填写核算组织全称")
     _, 类别 = 功能[名称]
+    for 字段 in ("组织", "账簿", "期间", "开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止",
+              "科目", "维度", "方案", "凭证类型", "凭证号"):
+        if 字段 in 任务 and not isinstance(任务[字段], str):
+            raise ValueError(f"任务条件「{字段}」须以文本填写")
     for 字段 in ("期间", "开始期间", "结束期间"):
         if 任务.get(字段):
             匹配 = re.fullmatch(r"([1-9][0-9]{3})年(?:第)?0*([1-9][0-9]?)期", 任务[字段])
             if not 匹配:
                 raise ValueError("期间应写成对应的会计年份和期数")
             任务[字段] = f"{匹配[1]}年{匹配[2]}期"
+    # 先核对当前固定入口真正支持的条件组合，避免任务记录里留下实际没有执行的范围。
+    期间组 = ("期间", "开始期间", "结束期间")
+    if 类别 == "树形列表":
+        未支持 = [f for f in 期间组 + ("起日", "止日", "记账截止", "账龄截止") if 任务.get(f)]
+        if 未支持:
+            raise ValueError("模式凭证清单页未支持会计期间或日期条件：" + "、".join(未支持))
+    elif 类别 == "账龄":
+        未支持 = [f for f in 期间组 + ("起日", "止日") if 任务.get(f)]
+        if 未支持:
+            raise ValueError("账龄分析表只支持记账截止和账龄截止，未支持的条件：" + "、".join(未支持))
+    elif 类别 == "日期报表":
+        未支持 = [f for f in 期间组 + ("记账截止", "账龄截止") if 任务.get(f)]
+        if 未支持:
+            raise ValueError("日报表只支持记账起止日期，未支持的条件：" + "、".join(未支持))
+    elif 类别 == "列表":
+        未支持 = [f for f in ("开始期间", "结束期间", "记账截止", "账龄截止") if 任务.get(f)]
+        if 未支持:
+            raise ValueError("固定列表只接收单会计期间，未支持的条件：" + "、".join(未支持))
+    else:
+        未支持 = [f for f in ("起日", "止日", "记账截止", "账龄截止") if 任务.get(f)]
+        if 未支持:
+            raise ValueError("该账表按会计期间取数，未支持的条件：" + "、".join(未支持))
+    if "日期预设" in 任务 and 类别 != "列表":
+        raise ValueError("日期预设仅用于凭证和现流明细列表")
     if 类别 not in ("日期报表", "账龄", "树形列表", "专用"):
+        if 任务.get("期间") and (任务.get("开始期间") or 任务.get("结束期间")):
+            raise ValueError("会计期间与起止期间只能选择一种写法")
+        if bool(任务.get("开始期间")) != bool(任务.get("结束期间")):
+            raise ValueError("起止期间须成对填写开始期间和结束期间")
+        期序 = lambda 字段: tuple(int(数) for 数 in re.findall(r"[0-9]+", 任务[字段]))
+        if 任务.get("开始期间") and 期序("开始期间") > 期序("结束期间"):
+            raise ValueError("开始期间不能晚于结束期间")
         if not 任务.get("期间") and not (任务.get("开始期间") and 任务.get("结束期间")):
             raise ValueError("请填写会计期间或者起止期间")
     if 类别 == "列表" and not 任务.get("期间"):
@@ -98,7 +135,7 @@ def 校验任务(输入):
     if not 任务.get("附件") and (任务.get("凭证类型") or 任务.get("凭证号")):
         raise ValueError("固定入口的凭证号筛选用于指定凭证的附件查看")
     日期字段 = ("记账截止", "账龄截止") if 类别 == "账龄" else (
-        ("起日", "止日") if 类别 == "日期报表" or 任务.get("起日") or 任务.get("止日") else ())
+        ("起日", "止日") if 类别 == "日期报表" or (类别 == "列表" and (任务.get("起日") or 任务.get("止日"))) else ())
     日期值 = []
     for 字段 in 日期字段:
         try:
@@ -110,6 +147,8 @@ def 校验任务(输入):
             raise ValueError(f"请填写有效的{字段}，格式为年-月-日") from None
     if len(日期值) == 2 and 日期值[0] > 日期值[1]:
         raise ValueError("日期起点晚于终点")
+    if 类别 == "列表" and 日期值 and "日期预设" in 任务:
+        raise ValueError("记账起止日期与日期预设只能二选一")
     if "日期预设" in 任务 and 任务["日期预设"] not in ("本期", "上一期"):
         raise ValueError("日期预设须填写本期或上一期")
     if 名称 == "凭证" and not 日期值 and "日期预设" not in 任务:
@@ -170,7 +209,7 @@ def 单元格值(字段, 值):
         return None if 值[0] is None else Decimal(str(值[1]))
     if isinstance(值, list):
         值 = 值[0] if 值 else None
-    if isinstance(值, str) and (匹配 := 金额格式.fullmatch(值.strip())):
+    if isinstance(值, str) and 字段 in 金额字段 and (匹配 := 金额格式.fullmatch(值.strip())):
         return Decimal("".join(匹配.groups()).replace(",", "").replace("−", "-"))
     if 值 is None or isinstance(值, (str, int, float, bool)):
         return 值
@@ -216,6 +255,26 @@ def 生成工作簿(名称, 数据):
         finally:
             回读.close()
         return 文件.getvalue()
+
+
+def 写入暂存(暂存, 内容):
+    with 暂存.open("xb") as f:
+        f.write(内容)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def 落盘工作簿(目录, 名称, 内容):
+    """沿用附件归档的同卷暂存办法：写完整后再发布，中断时不留半成品，不覆盖同名成果。"""
+    目标 = 目录 / 名称
+    if 目标.exists():
+        raise FileExistsError("输出位置已有同名文件，请先核对现有成果")
+    with TemporaryDirectory(dir=目录) as 暂存目录:
+        暂存 = Path(暂存目录) / 名称
+        写入暂存(暂存, 内容)
+        # Windows 同目录重命名；发布前已确认目标不存在，不会顶掉已登记成果。
+        暂存.rename(目标)
+    return 目标
 
 
 def 启动命令():
@@ -643,6 +702,27 @@ def 凭证归档目录(目录, 范围):
     return 目标
 
 
+def 入口文本(入口):
+    """业务入口的规范形式：协议、主机、端口。IPv6 保留方括号，默认端口省略。"""
+    u = urlsplit(入口)
+    默认端口 = {"https": 443, "http": 80}.get(u.scheme)
+    端口 = f":{u.port}" if u.port is not None and u.port != 默认端口 else ""
+    主机 = u.hostname or ""
+    if ":" in 主机:
+        主机 = f"[{主机}]"
+    return f"{u.scheme}://{主机}{端口}"
+
+
+def 任务序号(入口, 任务):
+    """成果登记键：任务条件加业务入口，同一任务跨入口互不复用。"""
+    return sha256(json.dumps([入口文本(入口), 任务], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def 凭证身份(入口, 任务):
+    """附件归属依据：业务入口加组织、账簿、期间、凭证类型和完整号码。"""
+    return [入口文本(入口), 任务["组织"], 任务["账簿"], 任务["期间"], 任务["凭证类型"], 任务["凭证号"]]
+
+
 def 记入附件历史(历史, 清单):
     for 项 in 清单:
         键 = 项.get("编号")
@@ -682,8 +762,10 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
              "来源主机": urlsplit(地址).hostname, "失败": 失败}]}
     清单 = []
     停批 = ""
+    身份 = 凭证身份(浏览.入口, 任务)
     for 项 in 文件组:
-        键 = sha256(json.dumps(["凭证影像", 项["标识"], 项["文件ID"], 项["原名"]], ensure_ascii=False).encode()).hexdigest()
+        键 = sha256(json.dumps(["凭证影像", *身份, 项["标识"], 项["文件ID"], 项["原名"]],
+                             ensure_ascii=False).encode()).hexdigest()
         已登记 = 历史.get(键, {})
         序号 = 已登记.get("序号", 下一个)
         下一个 = max(下一个, 序号 + 1)
@@ -726,7 +808,8 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
     if 停批:
         结果["停批"] = 停批
     elif 任务.get("合并阅读件") and 清单:
-        键 = sha256("合并阅读件:".encode()).hexdigest()
+        键 = sha256(json.dumps(["合并阅读件", *凭证身份(浏览.入口, 任务)],
+                             ensure_ascii=False).encode()).hexdigest()
         合并 = 结果["合并阅读件"] = {"编号": 键}
         try:
             if 成功 != len(清单):
@@ -776,8 +859,10 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
     文件序号 = {项["序号"] for 项 in 历史.values() if "原名" in 项 and "序号" in 项}
     清单 = []
     停批 = ""
+    身份 = 凭证身份(浏览.入口, 任务)
     for 条目 in 条目组:
-        条目键 = sha256(json.dumps(["归档银行回单条目", 条目["编号"], 条目["名称"]], ensure_ascii=False).encode()).hexdigest()
+        条目键 = sha256(json.dumps(["归档银行回单条目", *身份, 条目["编号"], 条目["名称"]],
+                                 ensure_ascii=False).encode()).hexdigest()
         预留序号 = 历史.get(条目键, {}).get("序号")
         try:
             文件组 = 浏览.等待归档("查回单文件", 编号=条目["编号"])["文件"]
@@ -793,7 +878,8 @@ def 下载归档回单(浏览, 任务, 输出目录, 历史):
                 break
             continue
         for 下标, 附件 in enumerate(文件组):
-            键 = sha256(json.dumps([条目["编号"], 附件["序号"], 附件["原名"]], ensure_ascii=False).encode()).hexdigest()
+            键 = sha256(json.dumps(["归档银行回单", *身份, 条目["编号"], 附件["序号"], 附件["原名"]],
+                                 ensure_ascii=False).encode()).hexdigest()
             已登记 = 历史.get(键, {})
             备用序号 = 预留序号 if 下标 == 0 and 预留序号 not in 文件序号 else None
             序号 = 已登记.get("序号", 备用序号 or 下一个)
@@ -893,8 +979,9 @@ def 保存发票票面(浏览, 任务, 输出目录, 历史):
     账簿 = 任务["账簿"] if 任务.get("文件名含账簿") is True else None
     清单 = []
     停批 = ""
+    身份 = 凭证身份(浏览.入口, 任务)
     for 号码 in 票号:
-        识别 = sha256(("发票票面:" + 号码).encode()).hexdigest()
+        识别 = sha256(json.dumps(["发票票面", *身份, 号码], ensure_ascii=False).encode()).hexdigest()
         条目 = {"发票号": 号码, "编号": 识别}
         try:
             已存 = 历史.get(识别)
@@ -1079,23 +1166,56 @@ def 执行一项(浏览, 任务, 输出目录=None, 历史=None):
         浏览.页面("翻页", **参数, 页=回报["下一页"])
 
 
-def 加载任务进度(进度文件, 输出目录):
+def 登记归档归属(归档归属, 目录, 身份):
+    """登记凭证归档目录的来源身份；同一目录出现两种身份即标记为混写。"""
+    已登记 = 归档归属.get(目录)
+    if 已登记 is None:
+        归档归属[目录] = 身份
+    elif 已登记 != 身份:
+        归档归属[目录] = "混写"
+
+
+def 加载任务进度(进度文件, 输出目录, 入口):
+    当前入口 = 入口文本(入口)
     已完 = {}
     附件历史 = {}
+    归档归属 = {}
+    旧来源 = {}
     if 进度文件.exists():
-        for 行 in 进度文件.read_text(encoding="utf-8-sig").splitlines():
+        for 行号, 原始行 in enumerate(进度文件.read_bytes().splitlines(), 1):
+            try:
+                行 = 原始行.decode("utf-8-sig" if 行号 == 1 else "utf-8")
+            except UnicodeDecodeError:
+                # 截断在多字节字符内的行同样要指出文件和行号，原文件保留供人工核对。
+                raise ValueError(f"任务清单 {进度文件} 第 {行号} 行存在截断的多字节字符，无法解码；"
+                                 f"已保留原文件和此前登记的成果，请先人工核对该行") from None
             if not 行.strip():
                 continue
-            r = json.loads(行)
+            try:
+                r = json.loads(行)
+            except ValueError as 解析错误:
+                # 损坏清单不得作为自动复用依据：指出文件和行号，保全原文件和已登记成果。
+                raise ValueError(f"任务清单 {进度文件} 第 {行号} 行无法完整解析（{解析错误}）；"
+                                 f"已保留原文件和此前登记的成果，请先人工核对该行") from None
+            if not isinstance(r, dict):
+                raise ValueError(f"任务清单 {进度文件} 第 {行号} 行不是有效的任务记录对象；"
+                                 f"已保留原文件和此前登记的成果，请先人工核对该行")
             if r.get("文件") and r.get("摘要"):
-                已完[r["任务"]] = r
+                # 只有业务入口一致的成果才允许自动复用；缺来源或来源不符的旧记录保留供核对。
+                if r.get("业务入口") == 当前入口:
+                    已完[r["任务"]] = r
+                else:
+                    旧来源[r.get("任务", "")] = r
             附件项 = r.get("原件清单") or r.get("票面清单") or []
             if 合并 := r.get("合并阅读件"):
                 附件项 = [*附件项, 合并]
             if 附件项:
                 目录 = 凭证归档目录(输出目录, r["范围"])
                 记入附件历史(附件历史.setdefault(目录, {}), 附件项)
-    return 已完, 附件历史
+                # 来源未知的旧附件只作核对线索，不登记目录归属。
+                if r.get("业务入口"):
+                    登记归档归属(归档归属, 目录, (r["业务入口"], r["范围"].get("账簿")))
+    return 已完, 附件历史, 归档归属, 旧来源
 
 
 def main():
@@ -1119,9 +1239,11 @@ def main():
         p.error("业务入口须是已确认的星瀚业务根地址")
     raw = json.loads(a.任务.read_text(encoding="utf-8-sig"))
     队列 = [校验任务(t) for t in (raw if isinstance(raw, list) else [raw])]
+    if not 队列:
+        p.error("任务清单为空，请至少提供一项任务")
     a.输出目录.mkdir(parents=True, exist_ok=True)
     进度 = a.输出目录 / "星瀚任务清单.jsonl"
-    已完, 附件历史 = 加载任务进度(进度, a.输出目录)
+    已完, 附件历史, 归档归属, 旧来源 = 加载任务进度(进度, a.输出目录, a.入口)
     浏览 = 会话(a.入口, a.配置)
     监控 = 批量进度(队列) if len(队列) > 1 else None
     样本通过 = 监控 is None
@@ -1132,7 +1254,7 @@ def main():
         监控.线程.start()
     try:
         for 任务 in 队列:
-            序号 = sha256(json.dumps(任务, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            序号 = 任务序号(a.入口, 任务)
             成果 = 已完.get(序号)
             if 成果:
                 文件 = Path(成果["文件"])
@@ -1141,9 +1263,18 @@ def main():
                     if 监控:
                         监控.完成项(任务, 成果)
                     continue
-            记录 = {"任务": 序号, "功能": 任务["功能"]}
+                成果 = None
+            else:
+                # 缺业务入口来源的旧成果只作核对线索：保留原文件，重新取数另存。
+                旧记录 = 旧来源.get(sha256(json.dumps(任务, sort_keys=True, ensure_ascii=False).encode()).hexdigest())
+                if 旧记录:
+                    print(f"发现缺少业务入口来源的历史记录（任务 {旧记录.get('任务', '')[:8]}），"
+                          f"原成果保留在 {旧记录.get('文件') or '旧清单'}，本次将重新取数并另存新成果，请事后核对两者是否同源",
+                          file=sys.stderr, flush=True)
+            记录 = {"任务": 序号, "功能": 任务["功能"], "业务入口": 入口文本(a.入口)}
             阶段 = "执行任务"
             项失败 = False
+            目录 = None
             try:
                 if not 样本通过:
                     阶段 = "验证浏览器连接"
@@ -1156,6 +1287,16 @@ def main():
                 if 监控:
                     监控.开始项(任务, 阶段)
                 目录 = 凭证归档目录(a.输出目录, 任务) if 任务.get("下载原件") or 任务.get("保存票面") else None
+                if 目录 is not None:
+                    # 同一目录已登记给其他业务入口或账簿时保全原成果，停止混写。
+                    任务身份 = (入口文本(a.入口), 任务.get("账簿"))
+                    已登记身份 = 归档归属.get(目录)
+                    if 已登记身份 == "混写":
+                        raise ValueError(f"凭证归档目录 {目录} 已混入其他业务入口或账簿的成果，为避免继续混写本次停止；"
+                                         f"请开启文件名含账簿区分目录，或另用输出目录核对")
+                    if 已登记身份 and 已登记身份 != 任务身份:
+                        raise ValueError(f"凭证归档目录 {目录} 已登记给其他业务入口或账簿的成果，为避免混写本次停止；"
+                                         f"请开启文件名含账簿区分目录，或另用输出目录核对")
                 数据 = 执行一项(浏览, 任务, a.输出目录, 附件历史.get(目录))
                 停批原因 = 数据.get("停批", "")
                 if 数据.get("专用结果"):
@@ -1173,9 +1314,7 @@ def main():
                     内容 = 数据.get("文件内容") or 生成工作簿(任务["功能"], 数据)
                     范围 = 任务.get("期间") or "_".join(任务.get(k, "") for k in ("开始期间", "结束期间", "起日", "止日", "记账截止", "账龄截止")).strip("_")
                     前缀 = 文件名字段(f"{任务['组织']}_{任务['功能']}_{范围}_{序号[:8]}")
-                    文件 = a.输出目录 / (前缀 + ".xlsx")
-                    with 文件.open("xb") as f:
-                        f.write(内容)
+                    文件 = 落盘工作簿(a.输出目录, 前缀 + ".xlsx", 内容)
                     列数 = 数据["列数"] if "列数" in 数据 else len(数据["columns"])
                     记录.update({"行数": 数据["total"], "列数": 列数, "文件": str(文件.resolve()),
                                  "摘要": sha256(内容).hexdigest()})
@@ -1183,11 +1322,13 @@ def main():
                         记录["行数依据"] = 数据["行数依据"]
                         记录["行数待核"] = 数据["行数待核"]
                     已完[序号] = 记录
-            except (ValueError, FileExistsError) as 错误:
+            except (OSError, ValueError, FileExistsError) as 错误:
                 项失败 = True
                 记录["失败"] = ("输出位置已有同名文件，请先核对现有成果" if isinstance(错误, FileExistsError) else str(错误))
                 if isinstance(错误, 批次中断):
                     停批原因 = 记录["失败"]
+            if 目录 is not None and (记录.get("原件清单") or 记录.get("票面清单")):
+                登记归档归属(归档归属, 目录, (入口文本(a.入口), 任务.get("账簿")))
             if not 样本通过 and (项失败 or 停批原因):
                 停批原因 = f"{阶段}未通过。{停批原因 or 记录.get('失败', '样本有未取得或未校验的附件')}"
             if 停批原因:

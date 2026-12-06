@@ -12,6 +12,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -177,6 +178,111 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         with self.assertRaisesRegex(ValueError, "未支持"):
             校验任务({"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期", "只有期末有余额": True})
 
+    def test_筛选契约_账表拒绝不生效的日期和期间条件(self):
+        # 科目余额表带两天日期时入口实际只设期间，起止日不会生效，须在入口指出。
+        基础 = {"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期"}
+        for 更改, 字段 in (({"起日": "2026-07-01", "止日": "2026-07-31"}, "起日"),
+                       ({"记账截止": "2026-07-31"}, "记账截止"),
+                       ({"账龄截止": "2026-07-31"}, "账龄截止"),
+                       ({"日期预设": "本期"}, "日期预设")):
+            with self.subTest(更改=更改), self.assertRaisesRegex(ValueError, 字段):
+                校验任务({**基础, **更改})
+        日报 = {"功能": "日报表", "组织": "样本公司", "起日": "2026-07-01", "止日": "2026-07-31"}
+        with self.assertRaisesRegex(ValueError, "期间"):
+            校验任务({**日报, "期间": "2026年7期"})
+        账龄 = {"功能": "账龄分析表", "组织": "样本公司", "记账截止": "2026-07-31", "账龄截止": "2026-07-31"}
+        with self.assertRaisesRegex(ValueError, "起日"):
+            校验任务({**账龄, "起日": "2026-07-01", "止日": "2026-07-31"})
+        self.assertEqual(校验任务(日报)["止日"], "2026-07-31")
+        self.assertEqual(校验任务(账龄)["账龄截止"], "2026-07-31")
+
+    def test_筛选契约_起止期间须成对且顺序正确(self):
+        基础 = {"功能": "科目余额表", "组织": "样本公司"}
+        # 9 期到 1 期：同年起止倒置在入口拒绝。
+        with self.assertRaisesRegex(ValueError, "开始期间"):
+            校验任务({**基础, "开始期间": "2026年9期", "结束期间": "2026年1期"})
+        # 跨年倒置同样拒绝。
+        with self.assertRaisesRegex(ValueError, "开始期间"):
+            校验任务({**基础, "开始期间": "2026年12期", "结束期间": "2025年11期"})
+        # 单期与起止期间混填。
+        for 混填 in ({"期间": "2026年7期", "开始期间": "2026年7期", "结束期间": "2026年9期"},
+                   {"期间": "2026年7期", "结束期间": "2026年9期"},
+                   {"期间": "2026年7期", "开始期间": "2026年6期"}):
+            with self.subTest(混填=混填), self.assertRaisesRegex(ValueError, "一种写法|混填|只能"):
+                校验任务({**基础, **混填})
+        # 只给一个区间端点。
+        for 单端 in ({"开始期间": "2026年7期"}, {"结束期间": "2026年9期"}):
+            with self.subTest(单端=单端), self.assertRaisesRegex(ValueError, "成对"):
+                校验任务({**基础, **单端})
+        # 正确区间保留：跨年顺序、同年端点相等、会计调整期。
+        self.assertEqual(校验任务({**基础, "开始期间": "2025年11期", "结束期间": "2026年2期"}),
+                       {**基础, "开始期间": "2025年11期", "结束期间": "2026年2期"})
+        self.assertEqual(校验任务({**基础, "开始期间": "2026年3期", "结束期间": "2026年第03期"})["结束期间"], "2026年3期")
+        self.assertEqual(校验任务({**基础, "期间": "2026年第13期"})["期间"], "2026年13期")
+
+    def test_筛选契约_列表只接收单会计期间和单一日期写法(self):
+        凭证 = {"功能": "凭证", "组织": "样本公司", "期间": "2026年7期", "日期预设": "上一期"}
+        with self.assertRaisesRegex(ValueError, "开始期间"):
+            校验任务({**凭证, "开始期间": "2026年6期", "结束期间": "2026年7期"})
+        with self.assertRaisesRegex(ValueError, "日期预设"):
+            校验任务({**凭证, "起日": "2026-07-01", "止日": "2026-07-31"})
+        现流 = {"功能": "现金流量查询", "组织": "样本公司", "期间": "2026年7期"}
+        self.assertEqual(校验任务(现流)["期间"], "2026年7期")
+        self.assertEqual(校验任务({**现流, "起日": "2026-07-01", "止日": "2026-07-31"})["止日"], "2026-07-31")
+        self.assertEqual(校验任务({**现流, "日期预设": "本期"})["日期预设"], "本期")
+        with self.assertRaisesRegex(ValueError, "日期预设"):
+            校验任务({**现流, "起日": "2026-07-01", "止日": "2026-07-31", "日期预设": "本期"})
+
+    def test_筛选契约_文本条件拒绝非字符串并保留完整号码(self):
+        任务 = {"功能": "凭证", "组织": "样本公司", "账簿": "主账簿", "期间": "2026年7期",
+              "凭证类型": "记字", "凭证号": "00123", "附件": "影像", "日期预设": "上一期"}
+        self.assertEqual(校验任务(任务)["凭证号"], "00123")
+        for 字段, 值, 基础 in (
+                ("凭证号", 123, 任务),
+                ("组织", 456, {"功能": "科目余额表", "期间": "2026年7期"}),
+                ("期间", 2026, {"功能": "科目余额表", "组织": "样本公司"}),
+                ("账簿", ["主账簿"], 任务),
+                ("凭证类型", ("记字",), 任务),
+                ("科目", 1001, {"功能": "明细分类账", "组织": "样本公司", "期间": "2026年7期", "维度": "客户"}),
+                ("维度", 1, {"功能": "明细分类账", "组织": "样本公司", "期间": "2026年7期"}),
+                ("方案", 2, {"功能": "多栏账", "组织": "样本公司", "期间": "2026年7期"}),
+        ):
+            with self.subTest(字段=字段), self.assertRaisesRegex(ValueError, 字段):
+                校验任务({**基础, 字段: 值})
+        with self.subTest(组织="空白"), self.assertRaisesRegex(ValueError, "组织"):
+            校验任务({"功能": "科目余额表", "组织": "   ", "期间": "2026年7期"})
+
+    def test_筛选契约_空任务数组在建立会话前非零退出(self):
+        from 星瀚查账 import main
+        with TemporaryDirectory() as 目录:
+            清单 = Path(目录) / "空任务.json"
+            清单.write_text("[]", encoding="utf-8")
+            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--配置", "样本配置",
+                  "--任务", str(清单), "--输出目录", 目录]
+            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"),
+                  patch("星瀚查账.启动命令", side_effect=AssertionError("空任务不应建立浏览器会话")) as 启动):
+                with self.assertRaises(SystemExit) as 退出:
+                    main()
+            self.assertNotEqual(退出.exception.code, 0)
+            启动.assert_not_called()
+            self.assertFalse((Path(目录) / "星瀚任务清单.jsonl").exists())
+
+    def test_筛选契约_模式凭证结果说明未完成组织范围导出(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?formId=gl_templatevoucher');
+document = {querySelectorAll: s => s === 'th' ? [节点('模板名称')] : [], body: {innerText: ''}};
+const 参数 = {标识: 'gl_templatevoucher', 类别: '树形列表', 任务: {组织: '样本组织'}};
+const 开始 = 动作({...参数, 动作: '开始'});
+assert.equal(开始.完成, true);
+assert.match(开始.专用结果 || '', /未完成指定组织范围的导出/);
+const 进度 = 动作({...参数, 动作: '进度'});
+assert.match(进度.专用结果 || '', /未完成指定组织范围的导出/);
+assert.equal(进度.下一页 ?? null, null);
+document.body.innerText = '暂无数据';
+assert.match(动作({...参数, 动作: '进度'}).专用结果 || '', /暂无数据.*未完成指定组织范围的导出/);
+""")
+
     def test_凭证状态支持单选多选及全部(self):
         任务 = {"功能": "序时账", "组织": "样本组织", "期间": "2026年7期", "日期预设": "本期"}
         self.assertNotIn("状态", 校验任务(任务))
@@ -226,6 +332,183 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             with self.subTest(更改=更改), self.assertRaises(ValueError):
                 校验任务({**任务, **更改})
 
+    def test_附件交付核对_过时选中重选到目标凭证联动行(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+// 目标为记字 0001（行键 74/75 联动）；表格勾选状态里还挂着同公司同号的转字 0001（行键 30）。
+const 选中值 = [30];
+const 选框 = 节点('', {type: 'checkbox', checked: true,
+    __reactFiberSample: {memoizedProps: {}, return: null}});
+const 表格属性 = {
+    primaryKey: r => r.rk,
+    dataSource: [{rk: 30, billno: '0001'}, {rk: 74, billno: '0001'}, {rk: 75, billno: '0001'}],
+    rowSelection: {
+        value: 选中值,
+        onChange(keys) {
+            选中值.length = 0;
+            if (keys.includes(74)) 选中值.push(74, 75);
+            else 选中值.push(...keys);
+            // 真实表格重渲染后才会更新行内勾选框，这里同步模拟。
+            选框.checked = true;
+        }
+    }
+};
+选框.__reactFiberSample.return = {memoizedProps: 表格属性};
+const 行 = 节点('', {dataset: {rowindex: '0', rowKey: '74'}, querySelector: s => ({
+    'td[data-code="billno"]': 节点('0001'), 'td[data-code="org_name"]': 节点('样本组织'),
+    'input[type="checkbox"]': 选框}[s])});
+const 页码 = 节点('', {__reactFiberSample: {memoizedProps: {current: 1, pageSize: 100, total: 100, onChange() {}}}});
+document = {querySelectorAll: s => ({'.kd-cq-pagination': [页码], 'tr[data-rowindex]': [行]}[s] || [])};
+const 任务 = {组织: '样本组织', 账簿: '主账簿', 期间: '2026年11期', 凭证类型: '记字', 凭证号: '0001', 附件: '影像'};
+window.__星瀚取数 = {
+    列: {org_name: 0, booktype_name: 1, period_name: 2, vouchertype_name: 3, billno: 4, gl_voucher_id: 5, rk: 6},
+    分段: new Map([[1, [['样本组织', '主账簿', '2026年11期', '记字', '0001', 'v74', 74],
+                        ['样本组织', '主账簿', '2026年11期', '记字', '0001', 'v74', 75]]]])
+};
+assert.deepEqual(动作({动作: '附件定位', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+// 过时选中不得直接当完成：先精确重选到目标凭证的联动行。
+assert.equal(动作({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务}), null);
+assert.deepEqual(选中值, [74, 75]);
+assert.deepEqual(动作({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+assert.deepEqual(选中值, [74, 75]);
+// 目标行不可选时必须拒绝，不能带着其他凭证的选中继续。
+表格属性.rowSelection.isDisabled = () => true;
+选中值.length = 0;
+选中值.push(30);
+const 拒绝 = 动作({动作: '附件选中', 标识: 'gl_voucher', 类别: '列表', 任务});
+assert.match(拒绝.错误 || '', /其他凭证|无法安全重选/);
+""")
+
+    def test_附件交付核对_权限失败走错误通道且业务空结果保留(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+const 任务 = {组织: '样本组织', 账簿: '样本账簿', 日期预设: '上一期', 期间: '1999年3期',
+    凭证号: '0001', 凭证类型: '记字', 附件: '影像'};
+const 首批 = {datacount: 1, dataindex: {org_name: 0, booktype_name: 1, period_name: 2, vouchertype_name: 3,
+    billno: 4, gl_voucher_id: 5, rk: 6},
+    rows: [[任务.组织, 任务.账簿, '1999年第03期', 任务.凭证类型, 任务.凭证号, 'v1', 'rk1']]};
+const 过滤 = [控件('核算组织', [], 任务.组织), 控件('记账日期', [], '上一期'),
+    控件('状态', [], '暂存 已提交 已审核 已作废')];
+let 请求;
+const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+    请求 = fetch('/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=refresh');
+}}});
+const 工具 = {model: {key: 'viewinvoice'}, dropDownItems: [{key: 'imagereview', title: '查看影像'}],
+    onClick() {}, onDropDownClick() { fetch('/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=imagereview'); }};
+const 影像按钮 = 节点('查看发票', {getAttribute: () => 'viewinvoice', __reactFiberSample: {memoizedProps: 工具}});
+const 行模型 = {primaryKey: r => r, dataSource: ['rk1'], rowSelection: {value: ['rk1'], onChange() {}}};
+const 行 = 节点('', {dataset: {rowindex: '0'}, querySelector: s => ({
+    'td[data-code="billno"]': 节点(任务.凭证号), 'td[data-code="org_name"]': 节点(任务.组织),
+    'input[type="checkbox"]': 节点('', {type: 'checkbox', checked: true,
+        __reactFiberSample: {memoizedProps: {}, return: {memoizedProps: 行模型}}}),
+}[s])});
+document = {querySelectorAll: s => ({'.kd-cq-querypanel-compact-item': 过滤,
+    '.kd-cq-toolbar-item[data-btn-key]': [刷新], '[data-btn-key="viewinvoice"]': [影像按钮],
+    'tr[data-rowindex]': [行]}[s] || [])};
+const 影像请求 = '/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=imagereview';
+const 运行 = 名 => 动作({动作: 名, 标识: 'gl_voucher', 类别: '列表', 任务});
+const 读取附件结果 = async 响应 => {
+    global.fetch = async 地址 => new Response(JSON.stringify(
+        String(地址).endsWith('ac=refresh') ? 首批 : 响应));
+    assert.deepEqual(运行('开始'), {完成: true});
+    await 请求;
+    assert.deepEqual(运行('进度'), {完成: true, 下一页: null});
+    assert.deepEqual(运行('附件定位'), {完成: true});
+    assert.deepEqual(运行('附件选中'), {完成: true});
+    assert.deepEqual(运行('附件入口'), {完成: true});
+    await fetch(影像请求);
+    return 运行('附件结果');
+};
+// 权限失败必须走错误通道，不得当作完成的专用结果交付。
+const 拒绝 = await 读取附件结果([{a: 'showMessage', p: '没有权限查看影像'}]);
+assert.equal(拒绝?.完成, undefined);
+assert.match(拒绝?.错误 || '', /权限/);
+const 断连 = await 读取附件结果([{a: 'showMessage', p: '无访问权限'}]);
+assert.match(断连?.错误 || '', /权限/);
+// 业务空结果（明确无影像）保持专用结果交付。
+const 空影像 = await 读取附件结果([{a: 'showMessage', p: '当前凭证无影像'}]);
+assert.match(空影像?.专用结果 || '', /无影像/);
+assert.equal(空影像?.错误, undefined);
+""")
+
+    def test_附件交付核对_回单分组条目数不符按未取全处理(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚归档原件');
+location = new URL('https://example.invalid/ierp/?formId=eafc_voucher_details&eafcdetailviewId=sample');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+const 条目 = 编号 => ({id: 编号, text: '样本回单' + 编号, data: {pkId: 'pk' + 编号}});
+const 运行 = async 树 => {
+    window.__星瀚归档原件 = {树};
+    return 动作('列回单', {});
+};
+// 分组声明 2 条却只有 1 条子项：不得当作取齐。
+let 结果 = await 运行([{text: '凭证-回单 (2)', children: [条目('n1')]}]);
+assert.match(结果?.错误 || '', /未取全/);
+// 声明 2 条却没有子项：不得按“没有银行回单”交付。
+结果 = await 运行([{text: '凭证-回单 (2)', children: []}]);
+assert.match(结果?.错误 || '', /未取全/);
+// 实际多于声明同样不符。
+结果 = await 运行([{text: '凭证-回单 (1)', children: [条目('n1'), 条目('n2')]}]);
+assert.match(结果?.错误 || '', /未取全/);
+// 已加载恰好 2 条：正常完成。
+结果 = await 运行([{text: '凭证-回单 (2)', children: [条目('n1'), 条目('n2')]}]);
+assert.deepEqual(结果, {完成: true, 条目: [
+    {编号: 'pkn1', 名称: '样本回单n1', 分组: '凭证-回单 (2)'},
+    {编号: 'pkn2', 名称: '样本回单n2', 分组: '凭证-回单 (2)'},
+]});
+// 明确空清单（无回单分组或声明 0 条）：保持业务空结果。
+结果 = await 运行([{text: '凭证-影像 (1)', children: [条目('x')]}]);
+assert.deepEqual(结果, {完成: true, 条目: []});
+结果 = await 运行([{text: '凭证-回单 (0)', children: []}]);
+assert.deepEqual(结果, {完成: true, 条目: []});
+""")
+
+    def test_附件交付核对_首项附件权限失败停批并保留记录(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from subprocess import CompletedProcess
+        from 星瀚查账 import main, 功能
+
+        def 子进程(命令, **参数):
+            if "windows.getAll" in 命令:
+                数据 = {"ok": True, "data": [{"id": 1, "tabs": []}]}
+            elif 命令[-3:-1] == ["tab", "new"]:
+                数据 = {"ok": True, "data": {"page": "样本自建页"}}
+            elif 命令[-1] == "location.href":
+                数据 = {"ok": True, "data": "https://example.invalid/ierp/index.html?formId=gl_voucher"}
+            else:
+                数据 = {"ok": True, "data": None}
+            return CompletedProcess(命令, 0, json.dumps(数据), "")
+
+        def 执行(浏览, 任务, *参数):
+            浏览.打开(*功能[任务["功能"]])
+            raise ValueError("当前账号未取得该附件的访问权限")
+
+        日志 = StringIO()
+        with TemporaryDirectory() as 目录:
+            清单 = Path(目录) / "附件任务.json"
+            输入 = [{"功能": "凭证", "组织": "样本甲", "账簿": "主账簿", "期间": "2026年1期",
+                   "凭证类型": "记字", "凭证号": "0001", "附件": "影像", "日期预设": "上一期"},
+                  {"功能": "科目余额表", "组织": "样本乙", "期间": "2026年1期"}]
+            清单.write_text(json.dumps(输入, ensure_ascii=False), encoding="utf-8")
+            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--配置", "样本配置",
+                  "--任务", str(清单), "--输出目录", 目录]
+            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"), redirect_stderr(日志),
+                  patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]),
+                  patch("星瀚查账.run", side_effect=子进程), patch("星瀚查账.执行一项", side_effect=执行)):
+                状态 = main()
+            记录 = [json.loads(行) for 行 in
+                  (Path(目录) / "星瀚任务清单.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(状态, 1)
+        self.assertIn("当前账号未取得该附件的访问权限", 记录[0]["失败"])
+        self.assertTrue(记录[0].get("停批"), "首项附件权限失败须写入停批原因")
+        self.assertEqual([项["范围"]["组织"] for 项 in 记录], ["样本甲"])
+        self.assertIn("停批", 日志.getvalue())
+
     def test_归档入口须与本次网站和凭证对应(self):
         from 星瀚查账 import 归档地址
         入口 = "https://example.invalid/ierp/"
@@ -256,6 +539,245 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertEqual(list(f.active.values), [("凭证号", "摘要", "借方"), ("00037", "=原样文本", 1240.6)])
         finally:
             f.close()
+
+    def test_交付保全_金额列才转换币符文本(self):
+        数据 = {"total": 2,
+              "columns": [["edescription", "摘要"], ["debitlocal", "借方金额"], ["account_number", "科目编码"]],
+              "rows": [["¥1,234.50", "￥1,234.50", "00037"], ["=等号开头的摘要", "¥-5,000.00", "=公式文本"]]}
+        表 = load_workbook(BytesIO(生成工作簿("凭证", 数据)), read_only=True)
+        try:
+            行组 = list(表.active.values)
+        finally:
+            表.close()
+        self.assertEqual(行组[0], ("摘要", "借方金额", "科目编码"))
+        # 摘要等文字列保持原文，金额列才转换币符文本。
+        self.assertEqual(行组[1][0], "¥1,234.50")
+        self.assertEqual(行组[1][2], "00037")
+        self.assertAlmostEqual(float(行组[1][1]), 1234.5)
+        self.assertEqual(行组[2][0], "=等号开头的摘要")
+        self.assertEqual(行组[2][2], "=公式文本")
+        self.assertAlmostEqual(float(行组[2][1]), -5000.0)
+
+    def test_交付保全_清单截断报出文件和行号并保全原文件(self):
+        import 星瀚查账
+        with TemporaryDirectory() as 临时目录:
+            目录 = Path(临时目录)
+            进度 = 目录 / "星瀚任务清单.jsonl"
+            有效 = json.dumps({"任务": "键甲", "业务入口": "https://example.invalid",
+                           "文件": str(目录 / "甲.xlsx"), "摘要": "摘要甲"}, ensure_ascii=False)
+            原文 = 有效 + "\n" + 有效 + "\n" + '{"任务": "截断'
+            进度.write_text(原文, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"星瀚任务清单\.jsonl 第 3 行"):
+                星瀚查账.加载任务进度(进度, 目录, "https://example.invalid/ierp/")
+            # 原文件与前面已登记的成果都不被改动。
+            self.assertEqual(进度.read_text(encoding="utf-8"), 原文)
+
+    def test_交付保全_写入中断不留半成品且可重跑(self):
+        from 星瀚查账 import main
+
+        def 执行(浏览, 任务, *参数):
+            return {"total": 1, "columns": [["name", "科目"]], "rows": [["样本成果"]]}
+
+        任务 = {"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期"}
+        入口 = "https://example.invalid/ierp/"
+        with TemporaryDirectory() as 临时目录:
+            目录 = Path(临时目录)
+
+            def 中断写入(暂存, 内容):
+                with 暂存.open("xb") as f:
+                    f.write(内容[:100])
+                    raise OSError("模拟写入 100 字节后中断")
+
+            with patch("星瀚查账.写入暂存", side_effect=中断写入):
+                状态, 记录, _, _ = self.运行单任务批次(目录, 任务, 入口, 执行)
+            self.assertEqual(状态, 1)
+            self.assertIn("模拟写入", 记录[-1]["失败"])
+            # 正式位置没有半成品，也没有残留的暂存文件。
+            self.assertEqual(list(目录.glob("*.xlsx")), [])
+            self.assertFalse([项 for 项 in 目录.iterdir() if 项.suffix == ".tmp"])
+            # 重跑按原任务成功交付。
+            状态2, 记录2, _, _ = self.运行单任务批次(目录, 任务, 入口, 执行)
+            self.assertEqual(状态2, 0)
+            self.assertEqual(len(list(目录.glob("*.xlsx"))), 1)
+            self.assertTrue(Path(记录2[-1]["文件"]).is_file())
+
+    def test_交付保全_已有同名成果保持原字节(self):
+        from 星瀚查账 import 文件名字段, 任务序号, main
+
+        def 执行(浏览, 任务, *参数):
+            return {"total": 1, "columns": [["name", "科目"]], "rows": [["不应覆盖"]]}
+
+        任务 = 校验任务({"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期"})
+        入口 = "https://example.invalid/ierp/"
+        序号 = 任务序号(入口, 任务)
+        名称 = 文件名字段(f"{任务['组织']}_{任务['功能']}_{任务['期间']}_{序号[:8]}") + ".xlsx"
+        with TemporaryDirectory() as 临时目录:
+            目录 = Path(临时目录)
+            占位 = 目录 / 名称
+            占位.write_bytes("原有成果字节".encode())
+            状态, 记录, _, _ = self.运行单任务批次(目录, 任务, 入口, 执行)
+            self.assertEqual(状态, 1)
+            self.assertIn("同名文件", 记录[-1]["失败"])
+            self.assertEqual(占位.read_bytes(), "原有成果字节".encode())
+            self.assertEqual(list(目录.glob("*.tmp")), [])
+
+    def test_验收补修_附件选中须证明目标行键已选(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+const 选中值 = [];
+const 选框 = 节点('', {type: 'checkbox', checked: false, __reactFiberSample: {memoizedProps: {}, return: null}});
+const 表格属性 = {
+    primaryKey: r => r.rk,
+    dataSource: [{rk: 'rk1'}],
+    rowSelection: {value: 选中值, onChange(keys) {
+        选中值.length = 0;
+        选中值.push(...keys);
+        选框.checked = true;
+    }}
+};
+选框.__reactFiberSample.return = {memoizedProps: 表格属性};
+const 行 = 节点('', {dataset: {rowindex: '0', rowKey: 'rk1'}, querySelector: s => ({
+    'td[data-code="billno"]': 节点('0001'), 'td[data-code="org_name"]': 节点('样本组织'),
+    'input[type="checkbox"]': 选框}[s])});
+const 页码 = 节点('', {__reactFiberSample: {memoizedProps: {current: 1, pageSize: 100, total: 100, onChange() {}}}});
+document = {querySelectorAll: s => ({'.kd-cq-pagination': [页码], 'tr[data-rowindex]': [行]}[s] || [])};
+const 任务 = {组织: '样本组织', 账簿: '主账簿', 期间: '2026年11期', 凭证类型: '记字', 凭证号: '0001', 附件: '影像'};
+const 调用 = (名, extra = {}) => 动作({动作: 名, 标识: 'gl_voucher', 类别: '列表', 任务, ...extra});
+window.__星瀚取数 = {
+    列: {org_name: 0, booktype_name: 1, period_name: 2, vouchertype_name: 3, billno: 4, gl_voucher_id: 5, rk: 6},
+    分段: new Map([[1, [['样本组织', '主账簿', '2026年11期', '记字', '0001', 'v1', 'rk1']]]])
+};
+assert.deepEqual(调用('附件定位'), {完成: true});
+// 选中集为空：先重选目标行键再确认，不得凭勾选框推断已选。
+assert.equal(调用('附件选中'), null);
+assert.deepEqual(选中值, ['rk1']);
+assert.deepEqual(调用('附件选中'), {完成: true});
+// 表格模型不可读时不能当作已选，即使勾选框显示已勾选。
+delete 选框.__reactFiberSample;
+const 结果 = 调用('附件选中');
+assert.equal(结果?.完成, undefined);
+assert.match(结果?.错误 || '', /无法读取|选中状态/);
+""")
+
+    def test_验收补修_附件定位核对显式日期区间(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
+document = {querySelectorAll: () => []};
+const 列 = {org_name: 0, booktype_name: 1, period_name: 2, bookeddate: 3, vouchertype_name: 4, billno: 5, gl_voucher_id: 6, rk: 7};
+const 行 = 日期 => ['样本组织', '主账簿', '2026年9期', 日期, '记字', '0001', 'v1', 'rk1'];
+const 无日期行 = () => ['样本组织', '主账簿', '2026年9期', '记字', '0001', 'v1', 'rk1'];
+const 无日期列 = {org_name: 0, booktype_name: 1, period_name: 2, vouchertype_name: 3, billno: 4, gl_voucher_id: 5, rk: 6};
+const 任务 = {组织: '样本组织', 账簿: '主账簿', 期间: '2026年9期', 凭证类型: '记字', 凭证号: '0001',
+    附件: '影像', 起日: '2026-09-01', 止日: '2026-09-05'};
+const 定位 = (行组, 列映射 = 列) => {
+    window.__星瀚取数 = {列: 列映射, 分段: new Map([[1, 行组]])};
+    return 动作({动作: '附件定位', 标识: 'gl_voucher', 类别: '列表', 任务});
+};
+// 用户明确 9 月 1 至 5 日，返回行记账日 9 月 20 日：必须拦截。
+assert.match(定位([行('2026-09-20')]).错误 || '', /超出|区间/);
+// 缺日期列无法核对目标凭证实际日期：同样拦截。
+assert.match(定位([无日期行()], 无日期列).错误 || '', /无法核对|记账日期/);
+// 区间内的日期正常定位。
+assert.deepEqual(定位([行('2026-09-03')]), {完成: true});
+""")
+
+    def test_验收补修_同号异账簿主入口不混写且带账簿名可取得(self):
+        import 星瀚查账 as 查账
+        基础 = {"功能": "凭证", "组织": "样本组织", "账簿": "甲账簿", "期间": "2026年7期",
+              "凭证类型": "记字", "凭证号": "00123", "附件": "影像", "下载原件": True, "日期预设": "上一期"}
+        入口 = "https://example.invalid/ierp/"
+        页面 = 附件测试页面()
+        页面.失败ID = None
+
+        def 执行(浏览, 任务, 输出目录=None, 历史=None):
+            return 查账.下载凭证影像(页面, 任务, 输出目录, 历史 or {})
+
+        with TemporaryDirectory() as 临时目录:
+            目录 = Path(临时目录)
+            状态甲, 记录甲, _, _ = self.运行单任务批次(目录, 基础, 入口, 执行)
+            self.assertEqual(状态甲, 0)
+            共用目录 = Path(记录甲[-1]["原件清单"][0]["文件"]).parent
+            self.assertEqual(共用目录, 目录 / "样本组织" / "2026年07期记字00123号")
+            首批字节 = {Path(项["文件"]).name: Path(项["文件"]).read_bytes() for 项 in 记录甲[-1]["原件清单"]}
+            下载次数 = len(页面.下载)
+            # 同号乙账簿不开账簿名目录：主入口必须停止混写、不下载、保全已有成果。
+            任务乙 = {**基础, "账簿": "乙账簿"}
+            状态乙, 记录乙, _, _ = self.运行单任务批次(目录, 任务乙, 入口, 执行)
+            self.assertEqual(状态乙, 1)
+            self.assertIn("混写", 记录乙[-1]["失败"])
+            self.assertIn("账簿", 记录乙[-1]["失败"])
+            self.assertEqual(len(页面.下载), 下载次数)
+            for 名称, 字节 in 首批字节.items():
+                self.assertEqual((共用目录 / 名称).read_bytes(), 字节)
+            # 开启文件名含账簿后，乙账簿在自己的目录正常取得。
+            任务乙名 = {**任务乙, "文件名含账簿": True}
+            状态名, 记录名, _, _ = self.运行单任务批次(目录, 任务乙名, 入口, 执行)
+            self.assertEqual(状态名, 0)
+            自有目录 = Path(记录名[-1]["原件清单"][0]["文件"]).parent
+            self.assertEqual(自有目录, 目录 / "样本组织" / "2026年07期_乙账簿_记字00123号")
+            self.assertTrue(all(项.get("文件") for 项 in 记录名[-1]["原件清单"]))
+
+    def test_验收补修_影像与回单共用序号且续跑安全(self):
+        import 星瀚查账 as 查账
+        任务 = {**self.附件任务, "附件": "影像", "下载原件": True}
+        浏览 = 附件测试页面()
+        浏览.失败ID = None
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            目录 = 查账.凭证归档目录(根, 任务)
+            历史 = {}
+            影像 = 查账.下载凭证影像(浏览, 任务, 根, 历史.setdefault(目录, {}))["原件清单"]
+            查账.记入附件历史(历史[目录], 影像)
+            self.assertEqual([项["序号"] for 项 in 影像], [1, 2, 3])
+            回单任务 = {**任务, "附件": "回单", "下载原件": True}
+            回单 = 查账.下载归档回单(浏览, 回单任务, 根, 历史[目录])["原件清单"]
+            查账.记入附件历史(历史[目录], 回单)
+            # 同一凭证的回单接续影像序号，互不覆盖。
+            self.assertEqual([项["序号"] for 项 in 回单], [4, 5, 6])
+            影像文件 = {Path(项["文件"]): Path(项["文件"]).read_bytes() for 项 in 影像}
+            for 影像路径, 字节 in 影像文件.items():
+                self.assertEqual(影像路径.read_bytes(), 字节)
+            重跑 = 查账.下载归档回单(浏览, 回单任务, 根, 历史[目录])["原件清单"]
+            self.assertTrue(all(项.get("复用") for 项 in 重跑))
+            self.assertEqual(len(浏览.下载), 6)
+
+    def test_验收补修_入口文本同源且区分IPv6(self):
+        import 星瀚查账
+        文本 = 星瀚查账.入口文本
+        # 显式 443 与省略 443 同源。
+        self.assertEqual(文本("https://example.invalid:443/ierp/"), 文本("https://example.invalid/ierp/"))
+        self.assertEqual(文本("http://example.invalid:80/ierp/"), 文本("http://example.invalid/ierp/"))
+        # IPv6 必须保留方括号，主机含 8443 与端口 8443 不得规范成同一串。
+        self.assertNotEqual(文本("https://[2001:db8::1]:8443/ierp/"), 文本("https://[2001:db8::1:8443]/ierp/"))
+        self.assertEqual(文本("https://[2001:db8::1]:8443/ierp/"), "https://[2001:db8::1]:8443")
+        self.assertEqual(文本("https://[2001:db8::1]:443/ierp/"), 文本("https://[2001:db8::1]/ierp/"))
+
+    def test_验收补修_清单坏行报文件行号且保全(self):
+        import 星瀚查账
+        with TemporaryDirectory() as 临时目录:
+            目录 = Path(临时目录)
+            进度 = 目录 / "星瀚任务清单.jsonl"
+            # 合法 JSON 但不是对象：报告文件和行号。
+            进度.write_text('{"任务": "键", "业务入口": "https://example.invalid"}\n[1, 2]\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"星瀚任务清单\.jsonl 第 2 行"):
+                星瀚查账.加载任务进度(进度, 目录, "https://example.invalid/ierp/")
+            原文 = 进度.read_text(encoding="utf-8")
+            # 截断在中文多字节：同样报告文件和行号。
+            截断字节 = '{"任务": "中文'.encode("utf-8")[:-1] + b"\n"
+            进度.write_bytes(截断字节)
+            with self.assertRaisesRegex(ValueError, r"第 1 行"):
+                星瀚查账.加载任务进度(进度, 目录, "https://example.invalid/ierp/")
+            self.assertEqual(进度.read_bytes(), 截断字节)
+            self.assertEqual(进度.read_text(encoding="utf-8", errors="ignore"), 原文.replace(原文, 进度.read_text(encoding="utf-8", errors="ignore")))
+
+    def test_验收补修_功能须为文本单项(self):
+        with self.assertRaisesRegex(ValueError, "功能须以文本"):
+            校验任务({"功能": ["凭证", "科目余额表"], "组织": "样本公司", "期间": "2026年7期"})
+        with self.assertRaisesRegex(ValueError, "功能须以文本"):
+            校验任务({"功能": 1, "组织": "样本公司", "期间": "2026年7期"})
 
     def test_日期列遇到合计文本或空值不崩溃(self):
         数据 = {"total": 4, "columns": [["bookeddate", "记账日期"], ["name", "项目"]],
@@ -325,7 +847,9 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         from contextlib import redirect_stderr
         from io import StringIO
         from subprocess import CompletedProcess, TimeoutExpired
-        from 星瀚查账 import main, 功能, 校验任务
+        from 星瀚查账 import main, 功能, 校验任务, 入口文本
+
+        入口样本 = "https://example.invalid/ierp/"
 
         操作 = []
         原有页 = set(range(21))
@@ -389,8 +913,10 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                 内容 = 样本工作簿(("科目", "余额"), ("银行存款", 12))
                 原成果.write_bytes(内容)
                 首项 = 校验任务(输入[0])
-                号码 = sha256(json.dumps(首项, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                旧记录 = {"任务": 号码, "功能": "科目余额表", "范围": {"组织": "样本甲"},
+                号码 = sha256(json.dumps([入口文本(入口样本), 首项], sort_keys=True,
+                                       ensure_ascii=False).encode()).hexdigest()
+                旧记录 = {"任务": 号码, "功能": "科目余额表", "业务入口": 入口文本(入口样本),
+                         "范围": {"组织": "样本甲"},
                          "文件": str(原成果), "摘要": sha256(内容).hexdigest()}
                 (路径 / "星瀚任务清单.jsonl").write_text(json.dumps(旧记录, ensure_ascii=False) + "\n", encoding="utf-8")
             参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--配置", "样本配置",
@@ -485,15 +1011,151 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                          [("定时进度", 0, 10), ("数量进度", 10, 10)])
         self.assertEqual(事件[0]["当前范围"]["凭证号"], "1")
 
-    def test_加载任务进度忽略空行并读取有效记录(self):
+    def test_加载任务进度忽略空行并按入口分流记录(self):
         import 星瀚查账
         with TemporaryDirectory() as 临时目录:
             目录 = Path(临时目录)
             进度 = 目录 / "星瀚任务清单.jsonl"
-            记录 = {"任务": "测试键", "文件": str(目录 / "导出.xlsx"), "摘要": "测试摘要"}
-            进度.write_text("\n  \n" + json.dumps(记录, ensure_ascii=False) + "\n\t\n", encoding="utf-8")
+            本入口记录 = {"任务": "测试键", "业务入口": 星瀚查账.入口文本("https://example.invalid/ierp/"),
+                       "文件": str(目录 / "导出.xlsx"), "摘要": "测试摘要"}
+            旧记录 = {"任务": "旧键", "文件": str(目录 / "旧导出.xlsx"), "摘要": "旧摘要"}
+            进度.write_text("\n  \n" + json.dumps(本入口记录, ensure_ascii=False) + "\n\t\n" +
+                          json.dumps(旧记录, ensure_ascii=False) + "\n", encoding="utf-8")
             self.assertTrue(callable(getattr(星瀚查账, "加载任务进度", None)), "缺少可读取含空行进度的入口")
-            self.assertEqual(星瀚查账.加载任务进度(进度, 目录), ({"测试键": 记录}, {}))
+            self.assertEqual(星瀚查账.加载任务进度(进度, 目录, "https://example.invalid/ierp/"),
+                             ({"测试键": 本入口记录}, {}, {}, {"旧键": 旧记录}))
+
+    def 运行单任务批次(self, 目录, 任务, 入口, 执行):
+        """模拟浏览器子进程并按给定入口跑一次 main，返回 (退出码, 清单记录, 标准错误, 打印记录)。"""
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from subprocess import CompletedProcess
+        from 星瀚查账 import main
+
+        class 输出缓冲(StringIO):
+            def reconfigure(self, *参数, **选项):
+                pass
+
+        def 子进程(命令, **参数):
+            if "windows.getAll" in 命令:
+                数据 = {"ok": True, "data": [{"id": 1, "tabs": []}]}
+            elif 命令[-3:-1] == ["tab", "new"]:
+                数据 = {"ok": True, "data": {"page": "样本自建页"}}
+            elif 命令[-1] == "location.href":
+                数据 = {"ok": True, "data": 入口 + "index.html?formId=gl_rpt_accountbalance"}
+            else:
+                数据 = {"ok": True, "data": None}
+            return CompletedProcess(命令, 0, json.dumps(数据), "")
+
+        标准错误, 打印 = StringIO(), 输出缓冲()
+        清单 = Path(目录) / "任务.json"
+        清单.write_text(json.dumps([任务], ensure_ascii=False), encoding="utf-8")
+        参数 = ["星瀚查账.py", "--入口", 入口, "--配置", "样本配置", "--任务", str(清单), "--输出目录", str(目录)]
+        with (patch.object(sys, "argv", 参数), redirect_stdout(打印), redirect_stderr(标准错误),
+              patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]),
+              patch("星瀚查账.run", side_effect=子进程),
+              patch("星瀚查账.执行一项", side_effect=执行)):
+            状态 = main()
+        清单文件 = Path(目录) / "星瀚任务清单.jsonl"
+        记录 = [json.loads(行) for 行 in 清单文件.read_text(encoding="utf-8").splitlines()] \
+            if 清单文件.exists() else []
+        打印记录 = [json.loads(行) for 行 in 打印.getvalue().splitlines() if 行.strip()]
+        return 状态, 记录, 标准错误.getvalue(), 打印记录
+
+    def test_历史归属_跨业务入口不复用成果并分别交付(self):
+        from 星瀚查账 import 入口文本
+        任务 = {"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期"}
+        入口甲, 入口乙 = "https://甲.example.invalid/ierp/", "https://乙.example.invalid/ierp/"
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+
+            def 执行(浏览, 任务参数, *参数):
+                return {"total": 1, "columns": [["name", "科目"]],
+                        "rows": [["成果-" + urlsplit(浏览.入口).hostname]]}
+
+            状态甲, 记录甲, _, 打印甲 = self.运行单任务批次(根, 任务, 入口甲, 执行)
+            self.assertEqual(状态甲, 0)
+            self.assertEqual(记录甲[-1]["业务入口"], 入口文本(入口甲))
+            文件甲 = Path(记录甲[-1]["文件"])
+            字节甲 = 文件甲.read_bytes()
+            # 第二个业务入口的同任务不得复用第一份成果。
+            状态乙, 记录乙, _, 打印乙 = self.运行单任务批次(根, 任务, 入口乙, 执行)
+            self.assertEqual(状态乙, 0)
+            self.assertTrue(all("复用" not in 项 for 项 in 打印乙))
+            文件乙 = Path(记录乙[-1]["文件"])
+            self.assertNotEqual(文件乙, 文件甲)
+            self.assertEqual(文件甲.read_bytes(), 字节甲)
+            表 = load_workbook(BytesIO(文件乙.read_bytes()), read_only=True)
+            try:
+                self.assertEqual(list(表.active.values)[1], ("成果-乙.example.invalid",))
+            finally:
+                表.close()
+            # 同一入口断点续跑仍然复用。
+            状态复用, 记录复用, _, 打印复用 = self.运行单任务批次(根, 任务, 入口乙, 执行)
+            self.assertEqual(状态复用, 0)
+            self.assertTrue(打印复用 and 打印复用[-1].get("复用"))
+            self.assertEqual(记录复用, 记录乙)
+            self.assertEqual(len(list(根.glob("*.xlsx"))), 2)
+
+    def test_历史归属_同号不同账簿附件不复用并接续编号(self):
+        import 星瀚查账 as 查账
+        账簿任务 = {"功能": "凭证", "组织": "样本组织", "账簿": "甲账簿", "期间": "2026年7期",
+                 "凭证类型": "记字", "凭证号": "00123", "附件": "影像", "下载原件": True,
+                 "日期预设": "上一期"}
+        浏览 = 附件测试页面()
+        浏览.失败ID = None
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            # 两本账簿共用同一归档目录（未开启文件名含账簿）。
+            任务甲, 任务乙 = dict(账簿任务), {**账簿任务, "账簿": "乙账簿"}
+            目录 = 查账.凭证归档目录(根, 任务甲)
+            历史 = {}
+            首批 = 查账.下载凭证影像(浏览, 任务甲, 根, 历史.setdefault(目录, {}))["原件清单"]
+            查账.记入附件历史(历史[目录], 首批)
+            首批文件 = {项["序号"]: Path(项["文件"]).read_bytes() for 项 in 首批}
+            下载次数 = len(浏览.下载)
+            self.assertEqual(下载次数, 3)
+            次批 = 查账.下载凭证影像(浏览, 任务乙, 根, 历史.setdefault(目录, {}))["原件清单"]
+            查账.记入附件历史(历史[目录], 次批)
+            # 同号异账簿：不允许复用第一本的附件字节，须重新下载并接续编号。
+            self.assertEqual(len(浏览.下载), 下载次数 * 2)
+            self.assertEqual([项["序号"] for 项 in 次批], [4, 5, 6])
+            self.assertTrue(all(not 项.get("复用") for 项 in 次批))
+            for 项 in 首批:
+                self.assertEqual(Path(项["文件"]).read_bytes(), 首批文件[项["序号"]])
+            self.assertEqual(查账.凭证归档目录(根, 任务甲), 查账.凭证归档目录(根, 任务乙))
+            # 同一账簿再跑一遍仍然精确复用，不产生新序号。
+            复用批 = 查账.下载凭证影像(浏览, 任务甲, 根, 历史[目录])["原件清单"]
+            self.assertEqual(len(浏览.下载), 下载次数 * 2)
+            self.assertTrue(all(项.get("复用") for 项 in 复用批))
+
+    def test_历史归属_缺来源旧清单保留并提示核对(self):
+        from 星瀚查账 import main
+        任务 = {"功能": "科目余额表", "组织": "样本公司", "期间": "2026年7期"}
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            旧成果 = 根 / "旧成果.xlsx"
+            旧内容 = 样本工作簿(("科目", "余额"), ("银行存款", 7))
+            旧成果.write_bytes(旧内容)
+            旧键 = sha256(json.dumps(任务, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            旧记录 = {"任务": 旧键, "功能": "科目余额表", "范围": {"组织": "样本公司"},
+                     "文件": str(旧成果), "摘要": sha256(旧内容).hexdigest()}
+            进度 = 根 / "星瀚任务清单.jsonl"
+            进度.write_text(json.dumps(旧记录, ensure_ascii=False) + "\n", encoding="utf-8")
+
+            def 执行(浏览, 任务参数, *参数):
+                return {"total": 1, "columns": [["name", "科目"]], "rows": [["本次重取"]]}
+
+            状态, 记录, 错误, _ = self.运行单任务批次(根, 任务, "https://example.invalid/ierp/", 执行)
+            self.assertEqual(状态, 0)
+            # 缺来源的旧记录不再静默复用：重新取数并另存，旧文件原样保留，同时提示核对。
+            self.assertNotIn("复用", 记录[-1])
+            新文件 = Path(记录[-1]["文件"])
+            self.assertNotEqual(新文件, 旧成果)
+            self.assertEqual(旧成果.read_bytes(), 旧内容)
+            self.assertIn("业务入口", 错误)
+            self.assertIn("核对", 错误)
+            self.assertEqual(len(list(根.glob("*.xlsx"))), 2)
 
     def test_影像地址校验仅接受合法影像查看入口(self):
         import 星瀚查账
@@ -568,7 +1230,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             进度.write_text(json.dumps({**首次, "范围": 任务}) + "\n", encoding="utf-8")
             目录 = Path(首批[0]["文件"]).parent
             self.assertEqual(目录, 根 / "样本组织" / "2026年07期_样本账簿_记字00123号")
-            _, 历史 = 查账.加载任务进度(进度, 根)
+            _, 历史, _, _ = 查账.加载任务进度(进度, 根, "https://example.invalid/ierp/")
             浏览.失败ID = None
             浏览.页 = "列表"
             浏览.下载.clear()
@@ -586,7 +1248,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertEqual(合并["摘要"], sha256(合并文件.read_bytes()).hexdigest())
             with 进度.open("a", encoding="utf-8") as 文件:
                 文件.write(json.dumps({**重试, "范围": 任务}) + "\n")
-            _, 历史 = 查账.加载任务进度(进度, 根)
+            _, 历史, _, _ = 查账.加载任务进度(进度, 根, "https://example.invalid/ierp/")
             浏览.下载.clear()
             复用 = 下载(浏览, 任务, 根, 历史[目录])
             self.assertEqual(浏览.下载, [])
@@ -618,7 +1280,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
                 项["文件"] = str(旧目录 / Path(项["文件"]).name)
             进度 = 根 / "星瀚任务清单.jsonl"
             进度.write_text(json.dumps({**首次, "范围": 任务}) + "\n", encoding="utf-8")
-            _, 历史 = 查账.加载任务进度(进度, 根)
+            _, 历史, _, _ = 查账.加载任务进度(进度, 根, "https://example.invalid/ierp/")
 
             浏览.下载.clear()
             任务["合并阅读件"] = True
@@ -680,6 +1342,8 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         from 星瀚查账 import 保存发票票面
 
         class 发票页面:
+            入口 = "https://example.invalid/ierp/"
+
             def 等待辅助(self, 类别, 动作, **参数):
                 if 动作 == "读取发票清单":
                     return {"票号": ["00001", "00002"]}
@@ -1486,10 +2150,6 @@ const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() { 请求 = fetch
 const 工具 = {model: {key: 'viewinvoice'}, onClick() {}, dropDownItems: [{key: 'imagereview', title: '查看影像'}],
     onDropDownClick(操作) { 请求 = fetch(url(操作)); }};
 const 影像按钮 = 节点('查看发票', {getAttribute: () => 'viewinvoice', __reactFiberSample: {memoizedProps: 工具}});
-const 行 = 节点('', {dataset: {rowindex: '0'}, querySelector: s => ({
-    'td[data-code="billno"]': 节点(任务.凭证号), 'td[data-code="org_name"]': 节点(任务.组织),
-    'input[type="checkbox"]': {checked: true},
-}[s])});
 document = {querySelectorAll: s => ({'.kd-cq-querypanel-compact-item': 过滤, '.kd-cq-pagination': [pager],
     '.kd-cq-toolbar-item[data-btn-key]': [刷新], '[data-btn-key="viewinvoice"]': [影像按钮],
     'tr[data-rowindex]': [行],
@@ -1499,6 +2159,13 @@ const 首批 = {datacount: 1, dataindex: {org_name: 0, booktype_name: 1, period_
     rows: [[任务.组织, 任务.账簿, '1999年第03期', 任务.凭证类型, 任务.凭证号, 'sample', 'row', '1999-03-10']]};
 const 位置 = 'https://viewer.example.invalid/imgsys-web/third/imgapprove/?userKey=sample';
 const 保留 = {a: 'refreshArea', p: {key: 'sample'}};
+const 行模型 = {primaryKey: r => r, dataSource: ['row'],
+    rowSelection: {value: ['row'], onChange() {}}};
+const 行 = 节点('', {dataset: {rowindex: '0'}, querySelector: s => ({
+    'td[data-code="billno"]': 节点(任务.凭证号), 'td[data-code="org_name"]': 节点(任务.组织),
+    'input[type="checkbox"]': 节点('', {type: 'checkbox', checked: true,
+        __reactFiberSample: {memoizedProps: {}, return: {memoizedProps: 行模型}}}),
+}[s])});
 const 运行 = (名, extra = {}) => 动作({动作: 名, 标识, 类别, 任务, ...extra});
 for (const [响应, 文案, 状态] of [
     [{批次: [保留, {a: 'openUrl', p: {url: 位置}}]}, /存在关联影像/],
@@ -1516,7 +2183,8 @@ for (const [响应, 文案, 状态] of [
     assert.deepEqual(运行('附件入口'), {完成: true});
     const 页面收到 = await 请求;
     if (文案.source === '存在关联影像') assert.deepEqual(await 页面收到.json(), {批次: [保留]});
-    assert.match(运行('附件结果')?.专用结果 || '', 文案);
+    const 回报 = 运行('附件结果');
+    assert.match(回报?.专用结果 || 回报?.错误 || '', 文案);
     const 提取 = 运行('结果', {任务: {...任务, 起日: '1999-03-01', 止日: '1999-03-31'}});
     assert.equal(提取.total, 1, 提取.错误);
 }
@@ -1547,7 +2215,7 @@ for (const 提示 of ['未获取到有效发票信息。', '没有获取到有�
 }
 assert.deepEqual(结果组, [
     ...Array(7).fill({完成: true, 专用结果: '该凭证无关联发票'}),
-    {完成: true, 专用结果: '当前账号未取得该附件的访问权限'}, null,
+    {错误: '当前账号未取得该附件的访问权限'}, null,
 ]);
 """)
 
@@ -1999,13 +2667,21 @@ const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
     请求1 = fetch(url('refresh'));
     请求2 = fetch(url('getRealCount'));
 }}});
-const 选框 = 节点('', {type: 'checkbox', checked: false});
+const 选框 = 节点('', {type: 'checkbox', checked: false, __reactFiberSample: {memoizedProps: {}, return: null}});
+const 选中值 = [];
+const 表格属性 = {primaryKey: r => r.rk, dataSource: [{rk: 'rk1'}, {rk: 'rk2'}],
+    rowSelection: {value: 选中值, onChange(keys) {
+        选中值.length = 0;
+        选中值.push(...keys);
+        选框.checked = true;
+    }}};
+选框.__reactFiberSample.return = {memoizedProps: 表格属性};
 const 行节点 = 节点('', {
-    dataset: {rowindex: '0'},
+    dataset: {rowindex: '0', rowKey: 'rk1'},
     querySelector: s => ({'td[data-code="billno"]': 节点('00094'), 'td[data-code="org_name"]': 节点('样本组织'),
         'input[type="checkbox"]': 选框}[s] || null),
 });
-window.__星瀚页面接口 = {勾选行(r, b) { b.checked = true; return true; }};
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
 document = {querySelectorAll: s => ({
     '.kd-cq-querypanel-compact-item': 过滤,
     '.kd-cq-toolbar-item[data-btn-key]': [刷新],

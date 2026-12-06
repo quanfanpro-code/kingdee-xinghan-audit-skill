@@ -16,7 +16,7 @@ from subprocess import run, TimeoutExpired
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
-from time import monotonic, sleep, time
+from time import monotonic, sleep
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
@@ -518,8 +518,10 @@ class 会话:
             超时 = max(超时, 90)  # 每次请求最多 25 秒，另留退避与命令传输时间。
         等待秒数 = 100 if 动作 in ("下载影像", "下载回单") else (65 if 类别 == "发票票面" else 25)
         结束 = monotonic() + 等待秒数
-        while monotonic() < 结束:
-            结果 = self.辅助动作(类别, 动作, 超时=超时, **参数)
+        while (剩余 := 结束 - monotonic()) > 0:
+            # 单次命令不得超出本次等待的剩余预算，否则临近截止时仍会再跑满一次超时。
+            本次超时 = min(超时, 剩余) if 动作 in ("下载影像", "下载回单") else 超时
+            结果 = self.辅助动作(类别, 动作, 超时=本次超时, **参数)
             if 结果 and 结果.get("完成"):
                 return 结果
             sleep(0.25)
@@ -665,6 +667,8 @@ def 下载凭证影像(浏览, 任务, 输出目录, 历史):
     浏览.关闭()
     浏览.页 = 浏览.浏览器("tab", "new", 地址)["page"]
     文件组 = 浏览.等待辅助("凭证影像", "列影像文件", 地址=地址)["文件"]
+    if not 文件组:
+        return {"专用结果": "当前凭证的影像查看页没有可下载的影像文件", "原件清单": []}
     目录 = 凭证归档目录(输出目录, 任务)
     年份, 期间 = 任务["期间"].removesuffix("期").split("年")
     归档字段 = (目录, 任务["组织"], 年份, 期间, 凭证字号(任务))
@@ -937,19 +941,44 @@ def 浏览器下载目录():
 
 
 def 校验轻分析工作簿(内容):
+    """逐行核对轻分析工作簿，只剔除多列表格开头的单值报表题名。"""
+    非空 = lambda 行: [值 for 值 in 行 if 值 is not None and 值 != ""]
     try:
         book = load_workbook(BytesIO(内容), read_only=True, data_only=True)
         try:
             页 = book.active
-            表头 = 数据 = False
-            for 行号, 行 in enumerate(页.values, 1):
-                if 表头 and any(值 is not None and 值 != "" for 值 in 行):
-                    数据 = True
-                if 行号 <= 5 and any(isinstance(值, str) and 值.strip() for 值 in 行):
-                    表头 = True
-            if not 数据:
-                raise ValueError("轻分析工作簿缺少表头或数据")
-            return {"文件内容": 内容, "total": 页.max_row - 1, "列数": 页.max_column}
+            # 轻分析导出的范围元数据可能只写 A1，只读模式会据此截断，须按实际使用的单元格读取。
+            页.reset_dimensions()
+            单值首行 = None  # 尚未判定的第一个单值行，可能是题名，也可能是单列表格的表头。
+            待定行数 = 0      # 其后的单值行数；出现多值行时与单值首行一并按题名丢弃。
+            表头 = None
+            正文行数 = 列数 = 0
+            for 行 in 页.values:
+                有效 = 非空(行)
+                if not 有效:
+                    continue
+                列数 = max(列数, len(行))
+                if 表头 is not None:
+                    正文行数 += 1
+                elif len(有效) == 1:
+                    if 单值首行 is None:
+                        单值首行 = 行
+                    else:
+                        待定行数 += 1
+                else:
+                    # 出现多值行即确认表格多列，此前只含一个值的行都是题名；多层表头按原表保留。
+                    表头, 单值首行, 待定行数 = 行, None, 0
+            if 表头 is None:
+                # 整张表只有单值行，按单列表格处理，前导空列仍计入工作表宽度；
+                # 单列表格无法区分报表题名与表头，这里只取首个单值行作表头，不猜多层表头。
+                表头, 正文行数 = 单值首行, 待定行数
+            if 表头 is None:
+                raise ValueError("轻分析工作簿没有可读取的表头或数据")
+            if not 正文行数:
+                raise ValueError("轻分析工作簿只有表头，没有数据行")
+            if not any(isinstance(值, str) and 值.strip() for 值 in 表头):
+                raise ValueError("轻分析工作簿的表头行没有可核对的文字列名")
+            return {"文件内容": 内容, "total": 正文行数, "列数": 列数}
         finally:
             book.close()
     except (BadZipFile, ParseError, KeyError, OSError) as 错误:
@@ -957,35 +986,37 @@ def 校验轻分析工作簿(内容):
 
 
 def 导出轻分析(浏览, 参数):
-    目录 = 浏览器下载目录()
-    开始时间 = time()
     浏览.页面("轻分析菜单", **参数)
     浏览.等待("轻分析格式", **参数)
     浏览.等待("轻分析确认", **参数)
+    证据 = {}
+    截止 = monotonic() + 10
+    while not 证据.get("地址") and monotonic() < 截止:
+        证据 = 浏览.页面("轻分析证据", **参数) or {}
+        if not 证据.get("地址"):
+            sleep(0.3)
+    地址 = 证据.get("地址")
+    # 只有本次确认后在轻分析 iframe 内生成、并由本次下载锚点触发的唯一 Blob 地址才算本次导出。
+    if not isinstance(地址, str) or not re.fullmatch(r"blob:\S+", 地址):
+        raise ValueError("本次轻分析导出没有暴露可核对的下载地址，固定入口不会从下载目录替你挑文件；"
+                         "请在当前浏览器的下载记录中核对本次导出的文件后再处理")
+    下载 = 浏览.浏览器("wait", "download", 地址, "--tab", 浏览.页, "--timeout", "30000", 超时=40)
+    # Chrome 下载记录的 filename 是该文件的实际绝对路径，按原样读取，不拼回默认下载目录。
+    路径 = 下载.get("filename") if isinstance(下载, dict) else None
+    if (not isinstance(路径, str) or not 路径 or not Path(路径).is_absolute()
+            or Path(路径).suffix.lower() != ".xlsx" or 下载.get("url") != 地址
+            or 下载.get("downloaded") is not True or 下载.get("state") != "complete"):
+        raise ValueError("浏览器下载记录与本次导出的地址不符，无法确认文件归属；请在当前浏览器的下载记录中核对本次导出的文件")
+    文件 = Path(路径)
     结束 = monotonic() + 30
     最后错误 = None
     while monotonic() < 结束:
         try:
-            if any(p.suffix.lower() in (".crdownload", ".tmp") and p.is_file() and
-                   p.stat().st_mtime >= 开始时间 - 2 for p in 目录.iterdir()):
-                sleep(0.4)
-                continue
-            候选 = [p for p in 目录.glob("*.xlsx") if p.is_file() and p.stat().st_mtime >= 开始时间]
-        except FileNotFoundError:
-            # 下载完成时浏览器可能正在重命名临时文件。
-            sleep(0.4)
-            continue
-        if len(候选) > 1:
-            raise ValueError("轻分析导出期间出现多个新工作簿，无法确认文件归属")
-        if 候选:
-            try:
-                内容 = 候选[0].read_bytes()
-                return 校验轻分析工作簿(内容)
-            except (OSError, ValueError) as 错误:
-                最后错误 = 错误
-                sleep(0.3)
-                continue
-        sleep(0.4)
+            # 只读这一个已核对的路径；半成品或仍在重命名时读取会失败，按原路径重试。
+            return 校验轻分析工作簿(文件.read_bytes())
+        except (OSError, ValueError) as 错误:
+            最后错误 = 错误
+            sleep(0.3)
     if 最后错误 is not None:
         raise ValueError(str(最后错误)) from 最后错误
     raise ValueError("轻分析导出已发起，浏览器尚未保存可确认的工作簿")
@@ -1157,8 +1188,6 @@ def main():
                 try:
                     浏览.关闭()
                 except (OSError, ValueError) as 错误:
-                    if not 监控:
-                        raise
                     print(f"本次会话 {浏览.前缀[2]} 的标签 {页号} 未确认关闭。{错误}", file=sys.stderr, flush=True)
                     停批原因 = 停批原因 or "当前任务标签未确认关闭。请恢复原连接后仅核对本次自建标签。"
                     失败 = True

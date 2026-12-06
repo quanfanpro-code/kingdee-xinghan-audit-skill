@@ -1,6 +1,7 @@
 ﻿"""验证读取范围、行数和本地工作簿。"""
 import json
 import os
+import re
 import sys
 import unittest
 from base64 import b64encode
@@ -11,6 +12,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
 from PIL import Image
@@ -46,6 +48,18 @@ def 样本工作簿(*行):
     with BytesIO() as 文件:
         表.save(文件)
         return 文件.getvalue()
+
+
+def 范围元数据为A1(内容):
+    """模拟范围元数据只写 A1、实际仍有正文的原生导出文件。"""
+    with BytesIO(内容) as 源, BytesIO() as 目标:
+        with ZipFile(源) as 读, ZipFile(目标, "w") as 写:
+            for 项 in 读.infolist():
+                数据 = 读.read(项.filename)
+                if 项.filename == "xl/worksheets/sheet1.xml":
+                    数据 = re.sub(rb'<dimension ref="[^"]*"/>', b'<dimension ref="A1"/>', 数据, count=1)
+                写.writestr(项, 数据)
+        return 目标.getvalue()
 
 
 class 附件测试页面:
@@ -748,6 +762,21 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertIn("不再与清单一致", 损坏["失败"])
             self.assertEqual(文件.read_bytes(), b"modified sample")
 
+    def test_影像查看页返回空文件组时给出专用结果(self):
+        import 星瀚查账 as 查账
+
+        class 空影像页面(附件测试页面):
+            def 等待辅助(self, 类别, 动作, **参数):
+                if 动作 == "列影像文件":
+                    return {"文件": []}
+                return super().等待辅助(类别, 动作, **参数)
+
+        任务 = {**self.附件任务, "附件": "影像", "下载原件": True, "合并阅读件": True}
+        with TemporaryDirectory() as 目录:
+            结果 = 查账.下载凭证影像(空影像页面(), 任务, Path(目录), {})
+            self.assertEqual(结果, {"专用结果": "当前凭证的影像查看页没有可下载的影像文件", "原件清单": []})
+            self.assertEqual(list(Path(目录).iterdir()), [])
+
     def test_轻分析工作簿校验支持非科目维度并拒绝空表(self):
         import 星瀚查账
         校验 = getattr(星瀚查账, "校验轻分析工作簿", None)
@@ -755,42 +784,222 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
         数据 = 样本工作簿(("核算组织", "客户", "金额"), ("组织甲", "客户甲", 1), ("组织甲", "客户乙", 2))
         self.assertEqual(校验(数据), {"文件内容": 数据, "total": 2, "列数": 3})
         带题名 = 样本工作簿(("样本报表",), ("客户", "金额"), ("客户甲", 1))
-        self.assertEqual(校验(带题名)["列数"], 2)
+        self.assertEqual(校验(带题名), {"文件内容": 带题名, "total": 1, "列数": 2})
+        # 范围元数据只写 A1 的原生文件仍含完整正文，须按实际使用的单元格读取。
+        A1范围 = 范围元数据为A1(带题名)
+        self.assertEqual(校验(A1范围), {"文件内容": A1范围, "total": 1, "列数": 2})
+        self.assertEqual(校验(范围元数据为A1(数据)), {"文件内容": 范围元数据为A1(数据), "total": 2, "列数": 3})
+        # 前导空列照原表计入工作表宽度，多列表格仍按首个多值行取表头。
+        前导空列 = 样本工作簿((None, "客户", "金额"), (None, "客户甲", 1), (None, "客户乙", 2))
+        self.assertEqual(校验(前导空列), {"文件内容": 前导空列, "total": 2, "列数": 3})
+        # 单有效列（含前导空列）按单列表格处理，不再因反复剔除题名而越界。
+        单列 = 样本工作簿((None, "一列标题"), (None, "一列值"))
+        self.assertEqual(校验(单列), {"文件内容": 单列, "total": 1, "列数": 2})
+        A1单列 = 范围元数据为A1(单列)
+        self.assertEqual(校验(A1单列), {"文件内容": A1单列, "total": 1, "列数": 2})
         for 无效 in (数据[:100], 样本工作簿(("客户",)), 样本工作簿(("客户",), (None,)),
                    样本工作簿((None,), (None,)), 样本工作簿((1, 2), (3, 4))):
             with self.subTest(大小=len(无效)), self.assertRaises(ValueError):
                 校验(无效)
+        # 标题后缺正文要给出明确的错误，而不是越界。
+        with self.assertRaisesRegex(ValueError, "只有表头，没有数据行"):
+            校验(样本工作簿((None, "一列标题"), (None, None)))
 
-    def test_导出轻分析等待临时下载文件完成(self):
+    def test_导出轻分析只归档本次确认地址对应的文件(self):
         from 星瀚查账 import 导出轻分析
 
         class 导出页面:
-            def 页面(self, 动作):
-                assert 动作 == "轻分析菜单"
+            页 = "样本标签"
 
-            def 等待(self, 动作):
-                if 动作 == "轻分析确认":
-                    文件.write_bytes(初稿)
-                    下载中.write_bytes(b"pending")
+            def __init__(self, 地址, 记录, **覆盖):
+                self.地址, self.记录, self.覆盖, self.等待下载 = 地址, 记录, 覆盖, []
 
-        for 后缀 in (".crdownload", ".tmp"):
-            with self.subTest(后缀=后缀), TemporaryDirectory() as 临时目录:
-                根 = Path(临时目录)
-                文件, 下载中 = 根 / "导出.xlsx", 根 / ("导出" + 后缀)
-                旧文件 = 根 / "旧下载.tmp"
-                旧文件.write_bytes(b"stale")
-                os.utime(旧文件, (100, 100))
-                初稿 = 样本工作簿(("科目", "金额"), ("样本科目", 9))
-                成果 = 样本工作簿(("客户", "金额"), ("样本客户", 1), ("客户乙", 2))
+            def 页面(self, 动作, **参数):
+                if 动作 == "轻分析证据":
+                    return {"完成": True, "地址": self.地址, "文件名": "报告.xlsx"}
+                return {"完成": True}
 
-                def 下载落盘(_):
-                    self.assertTrue(下载中.is_file(), "已完成的下载仍在等待")
-                    下载中.rename(根 / "下载结束")
-                    文件.write_bytes(成果)
+            def 等待(self, 动作, **参数):
+                return {"完成": True}
 
-                with (patch("星瀚查账.浏览器下载目录", return_value=根), patch("星瀚查账.time", return_value=200),
-                      patch("星瀚查账.sleep", side_effect=下载落盘)):
-                    self.assertEqual(导出轻分析(导出页面(), {}), {"文件内容": 成果, "total": 2, "列数": 2})
+            def 浏览器(self, *参数, 超时=35):
+                self.等待下载.append((参数, 超时))
+                return {"filename": self.记录, "url": self.地址, "state": "complete",
+                        "downloaded": True, **self.覆盖}
+
+        地址 = "blob:https://example.invalid/本次唯一blob"
+        成果 = 样本工作簿(("客户", "金额"), ("客户甲", 1), ("客户乙", 2))
+        旧内容 = 样本工作簿(("旧任务", "金额"), ("旧任务", 1))
+        with TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            甲, 乙 = 根 / "甲目录", 根 / "乙目录"
+            甲.mkdir()
+            乙.mkdir()
+            本次, 旧文件 = 甲 / "报告.xlsx", 乙 / "报告.xlsx"
+            本次.write_bytes(成果)
+            旧文件.write_bytes(旧内容)
+
+            # 下载记录指向甲目录的绝对路径；默认目录乙有同名旧表，仍只读甲目录那一个。
+            浏览 = 导出页面(地址, str(本次))
+            with patch("星瀚查账.浏览器下载目录") as 默认目录:
+                self.assertEqual(导出轻分析(浏览, {}), {"文件内容": 成果, "total": 2, "列数": 2})
+            默认目录.assert_not_called()
+            self.assertEqual(旧文件.read_bytes(), 旧内容)
+            self.assertEqual(浏览.等待下载,
+                             [(("wait", "download", 地址, "--tab", "样本标签", "--timeout", "30000"), 40)])
+
+            for 说明, 记录, 覆盖 in (
+                ("相对路径", "报告.xlsx", {}),
+                ("空值", "", {}),
+                ("非 xlsx", str(甲 / "报告.csv"), {}),
+                ("地址不符", str(本次), {"url": "blob:https://example.invalid/别的任务"}),
+                ("未完成", str(本次), {"downloaded": False}),
+                ("状态未完成", str(本次), {"state": "in_progress"}),
+            ):
+                with self.subTest(说明=说明), self.assertRaisesRegex(ValueError, "下载记录与本次导出的地址不符"):
+                    导出轻分析(导出页面(地址, 记录, **覆盖), {})
+
+            class 无证据(导出页面):
+                def 页面(self, 动作, **参数):
+                    return {"完成": True}
+
+            with patch("星瀚查账.monotonic", side_effect=[0, 100]), \
+                 self.assertRaisesRegex(ValueError, "没有暴露可核对的下载地址"):
+                导出轻分析(无证据(地址, str(本次)), {})
+
+            class 固定地址(导出页面):
+                def 页面(self, 动作, **参数):
+                    if 动作 == "轻分析证据":
+                        return {"完成": True, "地址": "https://example.invalid/qing/export.do?token=固定地址"}
+                    return {"完成": True}
+
+            with patch("星瀚查账.monotonic", side_effect=[0, 100]), \
+                 self.assertRaisesRegex(ValueError, "没有暴露可核对的下载地址"):
+                导出轻分析(固定地址(地址, str(本次)), {})
+
+    def test_导出轻分析等待本次下载写完再校验(self):
+        from 星瀚查账 import 导出轻分析
+
+        地址 = "blob:https://example.invalid/本次唯一blob"
+        成果 = 样本工作簿(("客户", "金额"), ("客户甲", 1), ("客户乙", 2))
+        with TemporaryDirectory() as 临时目录:
+            文件 = Path(临时目录) / "报告.xlsx"
+            文件.write_bytes(b"PK\x03\x04partial-not-finished")
+            次数 = 0
+
+            def 下载落盘(_):
+                nonlocal 次数
+                次数 += 1
+                文件.write_bytes(成果)
+
+            class 导出页面:
+                页 = "样本标签"
+
+                def 页面(self, 动作, **参数):
+                    if 动作 == "轻分析证据":
+                        return {"完成": True, "地址": 地址, "文件名": "报告.xlsx"}
+                    return {"完成": True}
+
+                def 等待(self, 动作, **参数):
+                    return {"完成": True}
+
+                def 浏览器(self, *参数, 超时=35):
+                    return {"filename": str(文件), "url": 地址, "state": "complete", "downloaded": True}
+
+            with patch("星瀚查账.sleep", side_effect=下载落盘):
+                self.assertEqual(导出轻分析(导出页面(), {}), {"文件内容": 成果, "total": 2, "列数": 2})
+            self.assertEqual(次数, 1)
+
+    def test_轻分析确认后回读本次导出的精确地址(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?formId=gl_rpt_accbalance_qing');
+const 参数 = {标识: 'gl_rpt_accbalance_qing', 类别: '分析', 任务: {组织: '样本组织', 期间: '2026年11期'}};
+const 监听 = {};
+const 确定 = 节点('确定');
+const doc = {
+    body: {innerText: '导出为Excel'},
+    querySelector: s => s === '.sa-exhibition-table [ktableuimark]' ? {} : null,
+    querySelectorAll: s => s === '.sa-ctrl-button' ? [确定] : [],
+    addEventListener: (类型, 回调) => { 监听[类型] = 回调; },
+    removeEventListener: () => {},
+};
+let 序号 = 0;
+const 原创建 = () => 'blob:https://example.invalid/本次唯一blob' + (++序号);
+const 点击 = [];
+const 原点击 = function () { 点击.push(this); };
+const win = {
+    getComputedStyle: () => ({visibility: 'visible'}),
+    URL: {createObjectURL: 原创建},
+    HTMLAnchorElement: {prototype: {click: 原点击}},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+};
+const 造锚 = (href, 名) => ({href, getAttribute: k => k === 'download' ? 名 : href});
+let 本次 = () => {};
+win.jQuery = Object.assign(function () {}, {_data: (节点, 名) => 名 === 'events' ?
+    {click: [{handler() { 本次(); }}]} : undefined});
+const frame = {src: 'https://example.invalid/qing/qingControlEntrance.do', contentDocument: doc, contentWindow: win};
+document = {querySelectorAll: s => s === 'iframe' ? [frame] : []};
+
+// 典型路径：本次确认后生成 Blob，动态创建未挂入 DOM 的锚点并 click。
+assert.equal(动作({...参数, 动作: '轻分析证据'}), null);
+本次 = () => {
+    const 地址 = win.URL.createObjectURL({name: '报告.xlsx'});
+    win.HTMLAnchorElement.prototype.click.call(造锚(地址, '报告.xlsx'));
+};
+assert.deepEqual(动作({...参数, 动作: '轻分析确认'}), {完成: true});
+assert.deepEqual(动作({...参数, 动作: '轻分析证据'}),
+    {完成: true, 地址: 'blob:https://example.invalid/本次唯一blob1', 文件名: '报告.xlsx'});
+assert.equal(点击.length, 1);
+// 取到本次证据即释放钩子，原方法复原，且不留旧证据。
+assert.equal(win.URL.createObjectURL, 原创建);
+assert.equal(win.HTMLAnchorElement.prototype.click, 原点击);
+assert.equal(动作({...参数, 动作: '轻分析证据'}), null);
+
+// 无本次证据：只有固定地址的表单或窗口地址不能证明是本次导出。
+本次 = () => { 监听.click({target: 造锚('https://example.invalid/qing/export.do?token=固定地址', '报告.xlsx')}); };
+assert.deepEqual(动作({...参数, 动作: '轻分析确认'}), {完成: true});
+assert.equal(动作({...参数, 动作: '轻分析证据'}), null);
+
+// 旧证据：确认之前生成的 Blob 地址不能算本次。
+const 旧地址 = 原创建();
+本次 = () => { win.HTMLAnchorElement.prototype.click.call(造锚(旧地址, '报告.xlsx')); };
+assert.deepEqual(动作({...参数, 动作: '轻分析确认'}), {完成: true});
+assert.equal(动作({...参数, 动作: '轻分析证据'}), null);
+
+// 锚点读取失败时原点击照常执行，不改变浏览器原方法的行为。
+const 之前 = 点击.length;
+本次 = () => { win.HTMLAnchorElement.prototype.click.call({get href() { throw new Error('样本读取失败'); }}); };
+assert.deepEqual(动作({...参数, 动作: '轻分析确认'}), {完成: true});
+assert.equal(点击.length, 之前 + 1);
+
+// 本次出现两个被锚点触发的 Blob 时无法唯一归属。
+本次 = () => {
+    const 甲 = win.URL.createObjectURL({}), 乙 = win.URL.createObjectURL({});
+    win.HTMLAnchorElement.prototype.click.call(造锚(甲, '甲.xlsx'));
+    win.HTMLAnchorElement.prototype.click.call(造锚(乙, '乙.xlsx'));
+};
+assert.deepEqual(动作({...参数, 动作: '轻分析确认'}), {完成: true});
+assert.equal(动作({...参数, 动作: '轻分析证据'}), null);
+""")
+
+    def test_现流明细结果含其他期间时给出单期限制错误(self):
+        self.运行前端测试(r"""
+const 动作 = 加载('星瀚后台取数');
+location = new URL('https://example.invalid/ierp/index.html?formId=gl_cashflowlist');
+const 任务 = {组织: '样本组织', 账簿: '样本账簿', 期间: '2026年11期'};
+const 取数 = (行组) => ({列: {org_name: 0, period_name: 1, booktype_name: 2, rk: 3},
+    分段: new Map([[1, 行组]]), 应有: 行组.length});
+document = {querySelectorAll: () => []};
+window.__星瀚取数 = 取数([['样本组织', '2026年11期', '样本账簿', 'k1']]);
+const 正常 = 动作({动作: '结果', 标识: 'gl_cashflowlist', 类别: '列表', 任务});
+assert.equal(正常.错误, undefined);
+assert.equal(正常.total, 1);
+window.__星瀚取数 = 取数([['样本组织', '2026年11期', '样本账簿', 'k1'], ['样本组织', '2026年12期', '样本账簿', 'k2']]);
+const 跨期 = 动作({动作: '结果', 标识: 'gl_cashflowlist', 类别: '列表', 任务});
+assert.match(跨期.错误 || '', /只能核对一个会计期间.*拆分任务/);
+""")
 
     def test_前端辅助脚本均存在且语法有效(self):
         必备 = {"星瀚页面接口.js", "星瀚后台取数.js", "星瀚归档原件.js", "星瀚发票票面.js", "星瀚凭证影像.js"}
@@ -996,6 +1205,55 @@ assert.deepEqual(await 动作('查回单文件', {编号}), {完成: true, 文�
 
         with patch.object(浏览, "辅助动作", side_effect=模拟三次请求):
             self.assertEqual(浏览.等待归档("下载回单", 序号=0)["大小"], 12)
+
+    def test_影像与回单等待不超出剩余预算(self):
+        from 星瀚查账 import 会话
+
+        with patch("星瀚查账.启动命令", return_value=[]):
+            浏览 = 会话("https://example.invalid/ierp/", None)
+        超时组 = []
+
+        def 记录超时(类别, 动作, *, 超时, **参数):
+            超时组.append(超时)
+            return {"完成": True, "大小": 1}
+
+        with patch.object(浏览, "辅助动作", side_effect=记录超时), \
+             patch("星瀚查账.monotonic", side_effect=[0, 95]):
+            self.assertEqual(浏览.等待辅助("凭证影像", "下载影像", 超时=90, 文件ID="甲")["大小"], 1)
+        self.assertEqual(超时组, [5])
+
+    def test_单任务关标签失败仍保留已登记成果并以非零退出(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from subprocess import CompletedProcess
+        from 星瀚查账 import main, 功能
+
+        def 子进程(命令, **参数):
+            if 命令[-3:-1] == ["tab", "new"]:
+                数据 = {"ok": True, "data": {"page": "样本自建页"}}
+            elif 命令[-1] == "close":
+                数据 = {"ok": False, "error": {"code": "样本关闭失败"}}
+            else:
+                数据 = {"ok": True, "data": None}
+            return CompletedProcess(命令, 0, json.dumps(数据), "")
+
+        日志 = StringIO()
+        with TemporaryDirectory() as 目录:
+            路径 = Path(目录)
+            清单 = 路径 / "单笔任务.json"
+            清单.write_text(json.dumps([{"功能": "科目余额表", "组织": "样本甲", "期间": "1999年3期"}],
+                                        ensure_ascii=False), encoding="utf-8")
+            参数 = ["星瀚查账.py", "--入口", "https://example.invalid/ierp/", "--配置", "样本配置",
+                  "--任务", str(清单), "--输出目录", 目录]
+            with (patch.object(sys, "argv", 参数), patch.object(sys, "stdout"), redirect_stderr(日志),
+                  patch("星瀚查账.启动命令", return_value=["样本OpenCLI"]), patch("星瀚查账.run", side_effect=子进程),
+                  patch("星瀚查账.执行一项", side_effect=lambda 浏览, 任务, *参数: (
+                      浏览.打开(*功能[任务["功能"]]), {"专用结果": "样本业务完成"})[1])):
+                状态 = main()
+            记录 = [json.loads(行) for 行 in (路径 / "星瀚任务清单.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(状态, 1)
+        self.assertEqual([项["结果"] for 项 in 记录], ["样本业务完成"])
+        self.assertIn("未确认关闭", 日志.getvalue())
 
     def test_凭证影像入口按响应识别并移除弹窗(self):
         self.运行前端测试(r"""
@@ -1390,50 +1648,6 @@ assert.match((await 打开('00002')).错误, /发票号码/);
         )
         r = subprocess.run(["node", "-"], input=代码, capture_output=True, encoding="utf-8", timeout=15)
         self.assertEqual(r.returncode, 0, r.stderr)
-
-    def test_导出轻分析遇到写入中的半成品xlsx等待重试(self):
-        from tempfile import TemporaryDirectory
-        from unittest.mock import patch
-        from openpyxl import Workbook
-        from 星瀚查账 import 导出轻分析
-
-        class 假浏览:
-            def __init__(self, 目标):
-                self.目标 = 目标
-
-            def 页面(self, 动作, **参数):
-                import os
-                from time import time as now
-                self.目标.write_bytes(b"PK\x03\x04partial-not-finished")
-                t = now() + 1
-                os.utime(self.目标, (t, t))
-                return {"完成": True}
-
-            def 等待(self, 动作, **参数):
-                return {"完成": True}
-
-        with TemporaryDirectory() as 目录:
-            路径 = Path(目录) / "轻分析.xlsx"
-            有效字节 = BytesIO()
-            wb = Workbook()
-            ws = wb.active
-            ws.append(["组织", "金额"])
-            ws.append(["样本公司", 100])
-            wb.save(有效字节)
-            次数 = 0
-
-            def 模拟等待(_):
-                nonlocal 次数
-                次数 += 1
-                if 次数 == 1:
-                    路径.write_bytes(有效字节.getvalue())
-
-            with patch("星瀚查账.浏览器下载目录", return_value=Path(目录)), \
-                 patch("星瀚查账.sleep", side_effect=模拟等待):
-                结果 = 导出轻分析(假浏览(路径), {})
-            self.assertEqual(结果["total"], 1)
-            self.assertEqual(结果["列数"], 2)
-            self.assertGreaterEqual(次数, 1)
 
     def test_开启下载原件时后台取数不抢先吞掉影像弹窗地址(self):
         self.运行前端测试(r"""

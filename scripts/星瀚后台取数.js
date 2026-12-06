@@ -90,7 +90,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
                 const periods = new Set([...根.querySelectorAll('td[data-code="period_name"]')].filter(可见)
                     .map(e => 文字(e).replace("第", "").replace(/年0+/, "年")).filter(Boolean));
                 if (!periods.size) return null;
-                if (periods.size !== 1 || !periods.has(任务.期间)) return 失败("现流列表当前日期与要求的期间不符，请提供已核对的日期预设");
+                if (periods.size !== 1 || !periods.has(任务.期间)) return 失败("现流明细每项任务只能核对一个会计期间，当前列表的日期与要求的期间不符；请按会计期间拆分任务，或改用页面原生日期范围导出");
             }
         } else if (任务.期间 || 任务.开始期间) {
             const 两端 = 读取(实际字段.开始期间).节点 && 读取(实际字段.结束期间).节点;
@@ -475,6 +475,67 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         });
     }
 
+    function 轻分析释放(win) {
+        const 钩 = win?.__星瀚导出监听;
+        if (!钩) return;
+        // 还原全部临时钩子，任何一步失败都不影响页面原有的导出动作。
+        try { win.URL.createObjectURL = 钩.创建; } catch (错误) {}
+        try { if (钩.点击) win.HTMLAnchorElement.prototype.click = 钩.点击; } catch (错误) {}
+        try { 钩.文档?.removeEventListener("click", 钩.监听, true); } catch (错误) {}
+        try { win.clearTimeout(钩.定时); } catch (错误) {}
+        try { delete win.__星瀚导出监听; } catch (错误) {}
+        try { delete win.__星瀚导出证据; } catch (错误) {}
+    }
+
+    function 轻分析监听(frame) {
+        const win = frame.contentWindow, doc = frame.contentDocument;
+        轻分析释放(win);  // 每次确认前清掉旧钩子和旧证据，避免重复安装。
+        const 原创建 = win.URL?.createObjectURL, 原点击 = win.HTMLAnchorElement?.prototype?.click;
+        if (typeof 原创建 !== "function") return;
+        // 只认本次确认之后在本 frame 生成的 Blob 地址，且该地址必须是本次下载锚点的 href。
+        const 生成 = new Set(), 地址 = new Set(), 记录 = {地址, 文件名: ""};
+        const 记锚 = 锚 => {
+            const 目标 = 锚?.href || 锚?.getAttribute?.("href");
+            if (typeof 目标 !== "string" || !生成.has(目标)) return;
+            地址.add(目标);
+            const 名称 = 锚.getAttribute?.("download");
+            if (名称) 记录.文件名 = String(名称);
+        };
+        const 监听 = e => { try { 记锚(e?.target?.closest?.("a") || e?.target); } catch (错误) {} };
+        const 钩 = {创建: 原创建, 点击: typeof 原点击 === "function" ? 原点击 : null, 文档: doc, 监听, 定时: null};
+        win.__星瀚导出监听 = 钩;
+        try {
+            win.URL.createObjectURL = function (对象) {
+                const 结果 = 原创建.apply(this, arguments);
+                try { if (typeof 结果 === "string" && 结果.startsWith("blob:")) 生成.add(结果); } catch (错误) {}
+                return 结果;
+            };
+            // 动态创建、未挂入 DOM 的锚点只能从原型方法拦到；钩子不改变原方法的参数、返回值和异常。
+            if (钩.点击) {
+                win.HTMLAnchorElement.prototype.click = function () {
+                    try { 记锚(this); } catch (错误) {}
+                    return 原点击.apply(this, arguments);
+                };
+            }
+            doc.addEventListener("click", 监听, true);
+            win.__星瀚导出证据 = 记录;
+            // 父页结束或本次放弃时靠短超时自行还原，不给页面留下常驻钩子。
+            钩.定时 = win.setTimeout(() => 轻分析释放(win), 60000);
+        } catch (错误) {
+            轻分析释放(win);  // 装不上就全部还原，本次导出仍由金蝶原生下载完成。
+        }
+    }
+
+    function 轻分析证据() {
+        const win = 轻分析页()?.contentWindow;
+        const 记录 = win?.__星瀚导出证据;
+        const 地址 = [...(记录?.地址 || [])];
+        if (地址.length !== 1) return null;
+        const 结果 = 成功({地址: 地址[0], 文件名: 记录.文件名 || ""});
+        轻分析释放(win);
+        return 结果;
+    }
+
     function 轻分析导出(步骤) {
         const frame = 轻分析页();
         const doc = frame?.contentDocument;
@@ -508,6 +569,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         if (items.length !== 1) return null;
         const action = jq._data(items[0], "events")?.click;
         if (action?.length !== 1) return 失败("轻分析导出确认命令未唯一定位");
+        轻分析监听(frame);
         action[0].handler.call(items[0]);
         return 成功({});
     }
@@ -685,6 +747,10 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
             if (列表) {
                 if (!列表状态一致(st.列, raw)) return 失败("列表实际凭证状态与任务筛选不一致");
                 const 核实 = ["org_name", "period_name"].every(k => k in st.列) && (!任务.账簿 || "booktype_name" in st.列);
+                if (核实 && 标识 === "gl_cashflowlist" && 任务.期间 && raw.some(r =>
+                    r[st.列.period_name]?.replace("第", "").replace(/年0+/, "年") !== 任务.期间)) {
+                    return 失败("现流明细每项任务只能核对一个会计期间，本次结果含其他期间；请按会计期间拆分任务，或改用页面原生日期范围导出");
+                }
                 if (!核实 || raw.some(r => r[st.列.org_name] !== 任务.组织 ||
                     (任务.期间 && r[st.列.period_name]?.replace("第", "").replace(/年0+/, "年") !== 任务.期间) ||
                     (任务.账簿 && r[st.列.booktype_name] !== 任务.账簿))) return 失败("列表回读组织、账簿或期间与任务不一致");
@@ -723,6 +789,7 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         case "轻分析菜单":
         case "轻分析格式":
         case "轻分析确认": return 轻分析导出(动作);
+        case "轻分析证据": return 轻分析证据();
         default: return 失败("程序收到未知的页面动作");
     }
 }

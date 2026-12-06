@@ -1304,10 +1304,10 @@ const Fiber = {memoizedProps: {platDataList: [影像, 附件]}};
 const 根 = {__reactContainerSample: {stateNode: {current: {child: {sibling: Fiber}}}}};
 document = {querySelector: () => 根, readyState: 'complete', body: {innerText: ''}};
 assert.match((await 动作('列影像文件', {地址: 地址.replace('sample', 'other')})).错误, /不符|不一致/);
-assert.deepEqual(await 动作('列影像文件', {地址}), {完成: true, 文件: [
-    {标识: '9', 文件ID: 'sample & file', 原名: '样本.jpg', 类型: 'jpg'},
-    {标识: '1', 文件ID: 'pdf', 原名: '样本.pdf', 类型: ''},
-]});
+        assert.deepEqual(await 动作('列影像文件', {地址}), {完成: true, 明确无影像: false, 文件: [
+            {标识: '9', 文件ID: 'sample & file', 原名: '样本.jpg', 类型: 'jpg'},
+            {标识: '1', 文件ID: 'pdf', 原名: '样本.pdf', 类型: ''},
+        ]});
 const 内容 = Buffer.alloc(512 * 1024 + 17, 157);
 global.fetch = async (链接, 选项) => {
     const u = new URL(链接);
@@ -1332,9 +1332,13 @@ assert.match((await 动作('下载影像', {文件ID: 'pdf'})).错误, /下载/)
 assert.match((await 动作('读取影像分片', {起点: 0})).错误, /尚未|没有/);
 Fiber.memoizedProps.platDataList = [{fid: 'missing'}];
 assert.match((await 动作('列影像文件', {地址})).错误, /文件.*标识|文件.*ID/);
-Fiber.memoizedProps = {};
-document.body.innerText = '暂无影像';
-assert.deepEqual(await 动作('列影像文件', {地址}), {完成: true, 文件: []});
+        Fiber.memoizedProps = {};
+        document.body.innerText = '暂无影像';
+        assert.deepEqual(await 动作('列影像文件', {地址}), {完成: true, 明确无影像: true, 文件: []});
+        // 数据列表为空但页面没有无影像文字，属于状态不明，不得当作业务回报。
+        Fiber.memoizedProps = {platDataList: []};
+        document.body.innerText = '';
+        assert.deepEqual(await 动作('列影像文件', {地址}), {完成: true, 明确无影像: false, 文件: []});
 """)
 
     def test_后台取数支持日报表与账龄日期控件设置(self):

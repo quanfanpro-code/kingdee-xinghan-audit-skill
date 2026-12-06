@@ -106,7 +106,7 @@ async function (动作, 参数) {
     };
     if (动作 === "列影像文件") {
         if (!同一影像页(参数.地址)) return 错误("当前影像页与本次凭证的查看地址不符");
-        let 文件;
+        let 文件, 明确无影像 = false;
         const 根组 = new Set([document.querySelector("#root"), document.querySelector("#app"), document.body?.firstElementChild]);
         for (const 根 of 根组) {
             if (!根) continue;
@@ -125,7 +125,10 @@ async function (动作, 参数) {
             }
             if (文件) break;
         }
-        if (!文件 && document.readyState === "complete" && /暂无影像|无影像数据/.test(document.body?.innerText || "")) 文件 = [];
+        if (!文件 && document.readyState === "complete" && /暂无影像|无影像数据/.test(document.body?.innerText || "")) {
+            文件 = [];
+            明确无影像 = true;
+        }
         if (!文件) return null;
         const 清单 = 文件.map((o, i) => ({
             标识: String(o?.fid ?? o?.fscanFileId ?? i),
@@ -136,7 +139,7 @@ async function (动作, 参数) {
         if (清单.some(o => !o.文件ID.trim())) return 错误("影像清单有条目缺少文件标识，无法完整下载");
         window.__星瀚影像清单 = {地址: 当前页.href, 文件: 清单};
         window.__星瀚影像原件 = null;
-        return 完成({文件: 清单});
+        return 完成({文件: 清单, 明确无影像});
     }
 
     const 清单 = window.__星瀚影像清单;

@@ -762,19 +762,29 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertIn("不再与清单一致", 损坏["失败"])
             self.assertEqual(文件.read_bytes(), b"modified sample")
 
-    def test_影像查看页返回空文件组时给出专用结果(self):
+    def test_影像查看页空文件组按来源区分业务回报与失败(self):
         import 星瀚查账 as 查账
 
         class 空影像页面(附件测试页面):
+            明确 = False
+
             def 等待辅助(self, 类别, 动作, **参数):
                 if 动作 == "列影像文件":
-                    return {"文件": []}
+                    return {"文件": [], "明确无影像": self.明确}
                 return super().等待辅助(类别, 动作, **参数)
 
         任务 = {**self.附件任务, "附件": "影像", "下载原件": True, "合并阅读件": True}
         with TemporaryDirectory() as 目录:
-            结果 = 查账.下载凭证影像(空影像页面(), 任务, Path(目录), {})
-            self.assertEqual(结果, {"专用结果": "当前凭证的影像查看页没有可下载的影像文件", "原件清单": []})
+            页面 = 空影像页面()
+            页面.明确 = True
+            结果 = 查账.下载凭证影像(页面, 任务, Path(目录), {})
+            self.assertEqual(结果, {"专用结果": "当前凭证无影像", "原件清单": []})
+            页面.明确 = False
+            页面.页 = "列表"
+            结果 = 查账.下载凭证影像(页面, 任务, Path(目录), {})
+            self.assertEqual(结果["专用结果"], "影像查看页未确认无影像且没有可下载文件")
+            self.assertEqual(len(结果["原件清单"]), 1)
+            self.assertIn("失败", 结果["原件清单"][0])
             self.assertEqual(list(Path(目录).iterdir()), [])
 
     def test_轻分析工作簿校验支持非科目维度并拒绝空表(self):

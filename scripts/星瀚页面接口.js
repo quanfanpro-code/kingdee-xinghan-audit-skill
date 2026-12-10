@@ -60,17 +60,33 @@
             [起点, 数量], 报表源.getPost(m.pageId)(window.store.getState()));
     }
 
+    function 键可靠(键) {
+        return 键 !== null && 键 !== undefined && 键 !== "" && !/^(?:NaN|undefined|null)$/.test(String(键));
+    }
+    function 规范行键组(键组) {
+        if (!Array.isArray(键组) || !键组.length) return null;
+        const 组 = 键组.map(String);
+        return 组.every(键可靠) && new Set(组).size === 组.length ? 组 : null;
+    }
+    function 选集全等(目标键组, 已选) {
+        // 双向集合全等：真子集、重复键、其他行或无效键都不算已选齐。
+        if (!Array.isArray(已选)) return false;
+        const 选 = 已选.map(String);
+        return 选.length === 目标键组.length && new Set(选).size === 选.length &&
+            选.every(k => 目标键组.includes(k));
+    }
     function 选中行键(元素, 行键, 允许行键 = null) {
         const p = 组件(元素, q => typeof q.primaryKey === "function" && Array.isArray(q.dataSource) &&
             Array.isArray(q.rowSelection?.value) && typeof q.rowSelection.onChange === "function");
-        if (!p || 行键 == null) return null;
-        const 匹配 = p.dataSource.filter(r => String(p.primaryKey(r)) === String(行键));
-        if (匹配.length !== 1 || p.rowSelection.isDisabled?.(匹配[0])) return null;
-        const k = p.primaryKey(匹配[0]);
-        const 已选 = p.rowSelection.value.map(String);
-        const 允许 = 允许行键 ? new Set(允许行键.map(String)) : new Set([String(k)]);
-        if (已选.includes(String(k)) && 已选.every(x => 允许.has(x))) return true;
-        p.rowSelection.onChange([k], k, [k], "check");
+        if (!p || !键可靠(行键)) return null;
+        const 目标键组 = 允许行键 ? 规范行键组(允许行键) : [String(行键)];
+        if (!目标键组 || !目标键组.includes(String(行键))) return null;
+        const 目标行 = p.dataSource.filter(r => 目标键组.includes(String(p.primaryKey(r))));
+        if (目标行.length !== 目标键组.length || 目标行.some(r => p.rowSelection.isDisabled?.(r))) return null;
+        const 键组 = 目标行.map(r => p.primaryKey(r));
+        if (选集全等(目标键组, p.rowSelection.value)) return true;
+        // 第三参数与页面原生复选框回调同型：本次操作的行键列表。
+        p.rowSelection.onChange(键组, 键组[键组.length - 1], 键组, "check");
         return false;
     }
 

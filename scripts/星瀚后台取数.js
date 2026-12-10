@@ -627,14 +627,45 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         });
     }
 
+    const 键可靠 = 键 => 键 !== null && 键 !== undefined && 键 !== "" && !/^(?:NaN|undefined|null)$/.test(String(键));
+    const 行键组可靠 = 键组 => Array.isArray(键组) && 键组.length > 0 &&
+        键组.map(String).every(键可靠) && new Set(键组.map(String)).size === 键组.length;
+    const 选集全等 = (目标键组, 已选) => {
+        // 与页面接口.选中行键同一门槛：选中集与目标行键组双向集合全等才算已选齐。
+        if (!行键组可靠(目标键组) || !Array.isArray(已选)) return false;
+        const 选 = 已选.map(String);
+        return 选.length === 目标键组.length && new Set(选).size === 选.length &&
+            选.every(k => 目标键组.includes(k));
+    };
+
+    function 附件诊断(实际凭证号, 已选行键, 允许) {
+        const 无效 = (已选行键 || []).filter(k => /^(?:NaN|undefined|null)$/.test(String(k)) ||
+            (允许 && !允许.has(String(k))));
+        return {
+            目标凭证号: 任务.凭证号 || "",
+            实际凭证号: 实际凭证号 || "",
+            页码: 页码属性()?.current ?? null,
+            预期行键: window.__星瀚取数?.附件?.行键组 ?? null,
+            实际行键: 已选行键 ?? null,
+            无效键个数: 无效.length,
+            页面隐藏: document.hidden === true
+        };
+    }
+
     function 附件定位() {
         const s = window.__星瀚取数;
-        if (!s?.列 || !任务.附件 || 标识 !== "gl_voucher") return 失败("缺少已经取齐的凭证列表");
+        if (!s?.列 || !任务.附件 || 标识 !== "gl_voucher") {
+            return {...失败("缺少已经取齐的凭证列表"), 诊断: 附件诊断(null, null, null)};
+        }
         const keys = s.列;
         const hit = [];
         for (const [p, rows] of s.分段) {
-            if (!列表状态一致(keys, rows)) return 失败("列表实际凭证状态与任务筛选不一致");
+            if (!列表状态一致(keys, rows)) {
+                return {...失败("列表实际凭证状态与任务筛选不一致"), 诊断: 附件诊断(null, null, null)};
+            }
             for (const [i, r] of rows.entries()) {
+                // 合计行没有凭证主键，与目标同号时不得当作第二处命中。
+                if (!r[keys.gl_voucher_id]) continue;
                 const 期间 = String(r[keys.period_name] || "").replace("第", "").replace(/年0+/, "年");
                 if (r[keys.org_name] === 任务.组织 && r[keys.booktype_name] === 任务.账簿 && 期间 === 任务.期间 &&
                     r[keys.vouchertype_name] === 任务.凭证类型 && String(r[keys.billno]) === 任务.凭证号) {
@@ -642,15 +673,32 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
                     if (任务.起日 && 任务.止日) {
                         const 值 = r[keys.bookeddate];
                         const 日期 = String(Array.isArray(值) ? 值[0] : 值 || "").slice(0, 10);
-                        if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(日期)) return 失败("无法核对目标凭证的记账日期");
-                        if (日期 < 任务.起日 || 日期 > 任务.止日) return 失败("目标凭证记账日期超出本次约定区间");
+                        if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(日期)) {
+                            return {...失败("无法核对目标凭证的记账日期"), 诊断: 附件诊断(null, null, null)};
+                        }
+                        if (日期 < 任务.起日 || 日期 > 任务.止日) {
+                            return {...失败("目标凭证记账日期超出本次约定区间"), 诊断: 附件诊断(null, null, null)};
+                        }
                     }
                     hit.push({p, i, id: r[keys.gl_voucher_id], 行键: r[keys.rk]});
                 }
             }
         }
-        if (!hit.length || !hit[0].id || hit.some(x => x.id !== hit[0].id)) return 失败("当次结果未唯一定位到指定凭证");
-        s.附件 = {目标: hit[0], 行键组: hit.map(x => String(x.行键)), 结果: null};
+        if (!hit.length || !hit[0].id || hit.some(x => x.id !== hit[0].id)) {
+            return {...失败("当次结果未唯一定位到指定凭证"),
+                诊断: 附件诊断(null, hit.map(x => String(x.id ?? "无主键")), null)};
+        }
+        const 行键组 = hit.map(x => String(x.行键));
+        if (!行键组可靠(行键组)) {
+            return {...失败("目标凭证行键缺失或重复，无法安全勾选目标行"),
+                诊断: 附件诊断(null, 行键组, null)};
+        }
+        if (new Set(hit.map(x => x.p)).size > 1) {
+            // 目标分录行跨页时单页正文核对不了完整选集：带原因隔离，不默认取齐。
+            return {...失败("目标凭证的分录行跨页，无法在单页正文完成选行核对"),
+                诊断: 附件诊断(null, 行键组, null)};
+        }
+        s.附件 = {目标: hit[0], 行键组, 结果: null, 诊断: null};
         const pager = 页码属性();
         if (pager?.current !== hit[0].p) pager?.onChange(hit[0].p, pager.pageSize);
         return 成功({});
@@ -661,39 +709,49 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         const hit = s?.附件?.目标;
         const pager = 页码属性();
         if (!hit || (pager ? pager.current !== hit.p : hit.p !== 1)) return null;
-        const rows = [...document.querySelectorAll("tr[data-rowindex]")].filter(可见);
-        const row = rows.find(r => Number(r.dataset.rowindex) === hit.i && r.querySelector('td[data-code="billno"]'));
+        const rows = [...document.querySelectorAll("tr[data-rowindex]")].filter(e => e.querySelector('td[data-code="billno"]'));
+        const 可见行 = rows.filter(可见);
+        const row = (可见行.length ? 可见行 : rows).find(r => Number(r.dataset.rowindex) === hit.i);
         if (!row) {
-            const body = [...document.querySelectorAll(".kd-table-body")].filter(可见)
-                .find(e => e.querySelector('td[data-code="billno"]'));
+            const bodies = [...document.querySelectorAll(".kd-table-body")].filter(e => e.querySelector('td[data-code="billno"]'));
+            const body = bodies.filter(可见)[0] || bodies[0];
             if (!body) return null;
             const 接口 = window.__星瀚页面接口;
             const 框 = body.querySelector('input[type="checkbox"]');
-            const 已选 = 接口.选中行键(框, hit.行键, s.附件.行键组);
-            if (已选 !== null) return 已选 ? 成功({}) : null;
+            // 目标行未卷入正文：选中行键只把选集纠偏到完整目标行键组，完成与否必须等正文行现身核对身份。
+            if (框 && 接口?.选中行键) 接口.选中行键(框, hit.行键, s.附件.行键组);
             body.scrollTop = Math.min(body.scrollHeight - body.clientHeight,
                 Math.floor(body.scrollHeight * hit.i / s.分段.get(hit.p).length));
             body.dispatchEvent(new Event("scroll", {bubbles: true}));
             return null;
         }
-        if (文字(row.querySelector('td[data-code="billno"]')) !== 任务.凭证号 ||
-            文字(row.querySelector('td[data-code="org_name"]')) !== 任务.组织) return 失败("列表显示的选中行身份与目标凭证不符");
+        // 翻页过渡期旧正文可能仍占目标行号（含完全隐藏页）：先核对正文行键与身份，再等表格模型出现完整目标行键组。
+        const 实际凭证号 = 文字(row.querySelector('td[data-code="billno"]'));
         const box = row.querySelector('input[type="checkbox"]');
-        if (!box) return 失败("目标凭证没有可读的选择标记");
-        // 必须用表格模型证明目标行键已选且其余选中都属于同一凭证；模型读不到或选中集为空都不能推断已选。
+        if (!box) return {...失败("目标凭证没有可读的选择标记"), 诊断: 附件诊断(实际凭证号, null, null)};
         const 表 = window.__星瀚页面接口?.组件?.(box, q => typeof q.primaryKey === "function" &&
             Array.isArray(q.dataSource) && Array.isArray(q.rowSelection?.value) &&
             typeof q.rowSelection.onChange === "function");
-        if (!表) return 失败("无法读取表格的选中状态，不能确认目标凭证已选");
+        if (!表) return {...失败("无法读取表格的选中状态，不能确认目标凭证已选"), 诊断: 附件诊断(实际凭证号, null, null)};
         const 允许 = new Set(s.附件.行键组);
+        const 目标行 = 表.dataSource.filter(r => 允许.has(String(表.primaryKey(r))));
         const 已选 = 表.rowSelection.value.map(String);
-        if (!已选.includes(String(hit.行键)) || !已选.every(k => 允许.has(k))) {
-            const 目标行 = 表.dataSource.filter(r => 允许.has(String(表.primaryKey(r))));
-            if (!目标行.length || 表.rowSelection.isDisabled?.(目标行[0])) {
-                return 失败("列表当前选中包含其他凭证，且无法安全重选到目标凭证");
+        // 正文行的真实 rowKey 必须等于目标行键：旧正文或重复表格同号不同键时一律等待，不按行序号放行。
+        if (目标行.length !== s.附件.行键组.length || String(row.dataset?.rowKey ?? "") !== String(hit.行键) ||
+            实际凭证号 !== 任务.凭证号 || 文字(row.querySelector('td[data-code="org_name"]')) !== 任务.组织) {
+            // 表模型先更新也要等新正文真正出现；行键组未齐或旧正文仍占行时一律等待，不按行号选行。
+            s.附件.诊断 = 附件诊断(实际凭证号, 已选, 允许);
+            return null;
+        }
+        // 选中集必须与完整目标行键组双向集合全等；子集、重复键、其他凭证或无效键都要重选。
+        if (!选集全等(s.附件.行键组, 已选)) {
+            if (表.rowSelection.isDisabled?.(目标行[0])) {
+                return {...失败("列表当前选中包含其他凭证，且无法安全重选到目标凭证"),
+                    诊断: 附件诊断(实际凭证号, 已选, 允许)};
             }
             const 键组 = 目标行.map(r => 表.primaryKey(r));
-            表.rowSelection.onChange(键组, 键组[键组.length - 1], 目标行, "check");
+            // 第三参数与页面原生复选框回调同型：本次操作的行键列表，不传整行对象。
+            表.rowSelection.onChange(键组, 键组[键组.length - 1], 键组, "check");
             return null;
         }
         return 成功({});
@@ -814,6 +872,8 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
             if (state?.错误) return 失败(state.错误);
             return state?.结果 ? 成功({专用结果: state.结果}) : null;
         }
+        case "附件诊断":
+            return 成功({诊断: window.__星瀚取数?.附件?.诊断 ?? null});
         case "轻分析菜单":
         case "轻分析格式":
         case "轻分析确认": return 轻分析导出(动作);

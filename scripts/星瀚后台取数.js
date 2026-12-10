@@ -415,8 +415,15 @@ function ({动作, 任务, 标识, 类别, 字段, 值, 页}) {
         st.恢复 = () => { if (window.fetch === hook) window.fetch = previous; };
         window.fetch = hook;
         if (列表) {
-            const b = [...根.querySelectorAll(".kd-cq-toolbar-item[data-btn-key]")].filter(e => 可见(e) && 文字(e) === "刷新");
-            if (b.length !== 1 || !按动作(b[0])) return 失败("列表刷新接口未唯一定位");
+            const b = [...根.querySelectorAll(".kd-cq-toolbar-item[data-btn-key]")].filter(e => 可见(e) && e.getAttribute("data-btn-key") === "tblrefresh");
+            if (b.length !== 1) return 失败("列表刷新按钮未唯一定位");
+            const 刷新组件 = window.__星瀚页面接口.工具栏(b[0]);
+            if (!刷新组件 || typeof 刷新组件.onClick !== "function") return 失败("列表刷新按钮业务组件未定位");
+            if (刷新组件.locked || 刷新组件.model?.locked) return 失败("列表刷新按钮已锁定");
+            const 源码 = String(刷新组件.onClick).replace(/\s+/g, " ");
+            const 形态 = /^function\s*\(\s*([\w$]+)\s*\)\s*\{\s*([\w$]+)\.handleClick\(\s*([\w$]+)\s*,\s*([\w$]+)\s*\)\s*;?\s*\}$/.exec(源码);
+            if (!形态 || 形态[2] === 形态[1] || 形态[3] === 形态[1] || 形态[4] === 形态[1]) return 失败("列表刷新动作形态未核实");
+            刷新组件.onClick();
         } else {
             const methods = new Set();
             for (const n of 单词节点(根, ["查询"])) {

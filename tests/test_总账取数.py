@@ -142,6 +142,14 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
     querySelector: s => ['.kd-cq-field-title-wrap', '.kd-cq-querypanel-compact-item-text'].includes(s) ? 节点(名称) : null,
     querySelectorAll: s => s === 'input' ? 输入组 : [],
 });
+const 刷新节点 = (触发, 键 = 'tblrefresh', 操作 = 'refreshOp') => {
+    const a = {handleClick(键值, 操作值) { 触发(键值, 操作值); }};
+    const d = 键, f = 操作;
+    const 业务 = function (e) { a.handleClick(d, f); };
+    return 节点('刷新', {getAttribute: k => k === 'data-btn-key' ? 键 : null,
+        click() { throw new Error('刷新按钮不应走 DOM 点击'); },
+        __reactFiberSample: {memoizedProps: {model: {key: 键}, onClick: 业务}}});
+};
 """
         r = run([Node, "-"], cwd=脚本目录, input=前置 + "\n(async () => {\n" + 场景 +
                 "\n})().catch(error => { console.error(error); process.exitCode = 1; });",
@@ -401,9 +409,9 @@ const 首批 = {datacount: 1, dataindex: {org_name: 0, booktype_name: 1, period_
 const 过滤 = [控件('核算组织', [], 任务.组织), 控件('记账日期', [], '上一期'),
     控件('状态', [], '暂存 已提交 已审核 已作废')];
 let 请求;
-const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+const 刷新 = 刷新节点(() => {
     请求 = fetch('/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=refresh');
-}}});
+});
 const 工具 = {model: {key: 'viewinvoice'}, dropDownItems: [{key: 'imagereview', title: '查看影像'}],
     onClick() {}, onDropDownClick() { fetch('/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=imagereview'); }};
 const 影像按钮 = 节点('查看发票', {getAttribute: () => 'viewinvoice', __reactFiberSample: {memoizedProps: 工具}});
@@ -1277,7 +1285,7 @@ assert.deepEqual(定位([行('2026-09-03')]), {完成: true});
                 地址表[命令[命令.index("--tab") + 1]] = json.loads(命令[-1].split("=", 1)[1].strip())
                 数据 = {"ok": True, "data": None}
             elif 命令[-1] == "location.href":
-                数据 = 地址表.get(命令[命令.index("--tab") + 1])
+                数据 = {"ok": True, "data": 地址表.get(命令[命令.index("--tab") + 1])}
             else:
                 数据 = {"ok": True, "data": None}
             return CompletedProcess(命令, 0, json.dumps(数据), "")
@@ -2381,7 +2389,7 @@ const 过滤 = [控件('核算组织', [], 任务.组织), 控件('账簿类型'
     控件('状态', [], '暂存 已提交 已审核 已作废')];
 const pager = 节点('', {__reactFiberSample: {memoizedProps: {pageSize: 10, current: 1, total: 1, onChange() {}}}});
 let 请求;
-const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() { 请求 = fetch(url('refresh')); }}});
+const 刷新 = 刷新节点(() => { 请求 = fetch(url('refresh')); });
 const 工具 = {model: {key: 'viewinvoice'}, onClick() {}, dropDownItems: [{key: 'imagereview', title: '查看影像'}],
     onDropDownClick(操作) { 请求 = fetch(url(操作)); }};
 const 影像按钮 = 节点('查看发票', {getAttribute: () => 'viewinvoice', __reactFiberSample: {memoizedProps: 工具}});
@@ -2614,7 +2622,19 @@ const 影像 = 加载('星瀚凭证影像');
 window.__星瀚页面接口 = 加载('星瀚页面接口')();
 location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
 const 地址 = 'https://img.example.invalid/imgsys-web/third/imgapprove/?userKey=live-key';
-const 刷新按钮 = 节点('刷新', {__reactPropsSample: {onClick() {}}});
+        let 刷新次数 = 0;
+        const a = {handleClick(键, 操作) {
+            刷新次数 += 1;
+            assert.equal(键, 'tblrefresh');
+            assert.equal(操作, 'refreshOp');
+            assert.equal(刷新次数, 1);
+        }};
+        const d = 'tblrefresh';
+        const f = 'refreshOp';
+        const 刷新业务 = function(e){a.handleClick(d,f)};
+        const 刷新按钮 = 节点('刷新', {getAttribute: k => k === 'data-btn-key' ? 'tblrefresh' : null,
+            click() { throw new Error('刷新按钮不应走 DOM 点击'); },
+            __reactFiberSample: {memoizedProps: {model: {key: 'tblrefresh'}, onClick: 刷新业务}}});
 const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期', [], '上一期'),
     控件('状态', [], '暂存 已提交 已审核 已作废')];
 let 响应Promise;
@@ -2630,6 +2650,7 @@ global.fetch = async () => new Response(JSON.stringify([{a: 'openUrl', p: [地�
 const 任务 = {组织: '样本组织', 期间: '2026年11期', 日期预设: '上一期', 账簿: '主账簿',
     凭证类型: '记账凭证', 凭证号: '00092', 附件: '影像', 下载原件: true};
 assert.deepEqual(后台({动作: '开始', 标识: 'gl_voucher', 类别: '列表', 任务}), {完成: true});
+assert.equal(刷新次数, 1);
 window.__星瀚取数.附件 = {目标: {p: 1, i: 0, id: 'v1', 行键: 0}, 结果: null};
 assert.equal(await 影像('查影像链接', {}), null);
 const 实际响应 = await (await 响应Promise).json();
@@ -2748,12 +2769,37 @@ assert.equal(Buffer.from((await 动作('读取票面文件', {起点: 1, 块大�
 次包 = 响应(null, 'serialB', '00002');
 const 等切换 = Promise.withResolvers();
 let 点击 = 0;
-const 父节点 = 节点('', {__reactPropsSample: {onClick() {
-    点击++;
-    请求 = 等切换.promise.then(() => fetch(new URL(切换, location.href)));
-}}});
-const 第一张 = 节点('', {id: 'typeflexpanel1_1_1001serialA', parentElement: 父节点});
-const 第二张 = 节点('', {id: 'typeflexpanel1_2_1001serialB'});
+const 业务动作 = (model, 参数) => ({model, 参数});
+const 业务模块 = {842: {click: 业务动作}};
+const __webpack_require__ = 编号 => 业务模块[编号];
+function 卡片工厂() {
+    var a = __webpack_require__(842);
+    function 卡片() {}
+    卡片.prototype.handleClick = function (e) {
+        e.stopPropagation();
+        var t = this.props, r = t.model, n = t.dispatch;
+        this.props.getLocked(r) || n((0, a.click)(r, []))
+    };
+    return 卡片;
+}
+const 卡片类 = 卡片工厂();
+const 动作模块 = [[['sample'], {842: 卡片工厂}]];
+动作模块.push = 块 => { if (typeof 块[2] === 'function') 块[2](编号 => 业务模块[编号]); };
+window['webpackJsonp_bos-platform'] = 动作模块;
+const 造卡 = (id, 锁定 = false) => 节点('', {
+    id,
+    click() { throw new Error('卡片不应走 DOM 点击'); },
+    ['__reactFiber$样本']: {stateNode: {props: {
+        model: {key: id},
+        getLocked: () => 锁定,
+        dispatch() {
+            点击++;
+            请求 = 等切换.promise.then(() => fetch(new URL(切换, location.href)));
+        },
+    }}, type: 卡片类, return: null},
+});
+const 第一张 = 造卡('typeflexpanel1_1_1001serialA');
+const 第二张 = 造卡('typeflexpanel1_2_1001serialB');
 卡片 = [第二张, 节点('', {id: 'typeflexpanel1_hidden', getClientRects: () => []})];
 assert.equal(await 初次读取(), null);
 assert.equal(点击, 0);
@@ -2778,6 +2824,72 @@ for (const [票号, 路径] of [['00001', '/cardA'], ['00002', '/sample']]) {
     assert.equal(new URL(下载请求.url, location.href).searchParams.get('path'), 路径);
     assert.deepEqual(await 动作('关闭票面', {}), {完成: true});
 }
+// 锁定卡片：只报已锁定，不得发起切换，也不得把下一次轮询当成已读。
+delete window.__星瀚发票清单;
+点击 = 0;
+首包 = 响应(2, 'serialB', '00002');
+次包 = 响应(null, 'serialB', '00002');
+const 锁定卡 = 造卡('typeflexpanel1_1_1001serialA', true);
+卡片 = [锁定卡, 第二张];
+const 锁定 = await 初次读取();
+assert.match(锁定?.错误 || '', /已锁定|停止切换/);
+assert.equal(点击, 0);
+// 组件不明（无 fiber 业务卡）：同样只报形态不符，不猜测点击。
+delete window.__星瀚发票清单;
+点击 = 0;
+首包 = 响应(2, 'serialB', '00002');
+次包 = 响应(null, 'serialB', '00002');
+const 不明卡 = 节点('', {id: 'typeflexpanel1_1_1001serialA',
+    click() { throw new Error('卡片不应走 DOM 点击'); }});
+卡片 = [不明卡, 第二张];
+const 不明 = await 初次读取();
+assert.match(不明?.错误 || '', /组件形态不符/);
+assert.equal(点击, 0);
+// 全新清单：invoice_count=1 但可见两张卡。初始响应是真实发票（唯一流水号 00002），
+// 随后访问的第二张才是封面（唯一流水号 serialA，l_key_1=封面编号、l_key_2=采集时间，无发票号）；
+// 应只收录发票 00002。相反顺序（首屏即封面）已独立真机实测，此处不重复。
+delete window.__星瀚发票清单;
+点击 = 0;
+首包 = 响应(1, 'serialB', '00002');
+次包 = {批次: [
+    {a: 'u', p: [{k: 'invoice_count', text: '1'}]},
+    {a: 'u', p: [{k: 'v_serial_no', v: 'serialA'},
+        {k: 'l_key_1', text: '封面编号'}, {k: 'l_value_1', text: '封面-0001'},
+        {k: 'l_key_2', text: '采集时间'}, {k: 'l_value_2', text: '2026-11-30 09:30:00'},
+        {k: 'invoice_customcontrolap', v: {list: []}}]},
+]};
+卡片 = [第一张, 第二张];
+assert.equal(await 读(), null);
+await 请求;
+assert.equal(await 读(), null);
+assert.equal(点击, 1);
+await 请求;
+const 封面清单 = await 读();
+assert.equal(封面清单?.完成, true);
+assert.deepEqual(封面清单.票号, ['00002']);
+下载 = Buffer.from('sample');
+assert.deepEqual(await 动作('下载报账票面', {票号: '00002'}), {完成: true, 大小: 下载.length, 数量: 1});
+assert.equal(new URL(下载请求.url, location.href).searchParams.get('path'), '/sample');
+assert.deepEqual(await 动作('关闭票面', {}), {完成: true});
+// 未知无号码卡片（非封面）不得静默跳过，仍按缺发票号拒绝。
+delete window.__星瀚发票清单;
+点击 = 0;
+首包 = 响应(1, 'serialB', '00002');
+次包 = {批次: [
+    {a: 'u', p: [{k: 'invoice_count', text: '1'}]},
+    {a: 'u', p: [{k: 'v_serial_no', v: 'serialA'},
+        {k: 'l_key_1', text: '其他字段'}, {k: 'l_value_1', text: '未知内容'},
+        {k: 'invoice_customcontrolap', v: {list: [{fileName: '样本.data',
+            downloadUrl: 地址.replace('sample', 'unknown'), fileKey: 'sample'}]}}]},
+]};
+卡片 = [第一张, 第二张];
+assert.equal(await 读(), null);
+await 请求;
+assert.equal(await 读(), null);
+assert.equal(点击, 1);
+await 请求;
+const 未知清单 = await 读();
+assert.match(未知清单?.错误 || '', /发票号码/);
 """)
 
     def test_报账发票无发票和缺票号分别回报(self):
@@ -2824,15 +2936,16 @@ for (const 链接 of ['https://other.invalid' + 地址, 'https://sample:sample@e
     def test_列表零行带占位计数且实计返回隐藏分页器时确认返回零行(self):
         self.运行前端测试(r"""
 const 动作 = 加载('星瀚后台取数');
+window.__星瀚页面接口 = 加载('星瀚页面接口')();
 location = new URL('https://example.invalid/ierp/index.html?billFormId=gl_voucher');
 const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期', [], '2026-11-20至2026-11-30'),
     控件('状态', [], '已审核')];
 const url = ac => `/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=${ac}`;
 let 请求1, 请求2;
-const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+const 刷新 = 刷新节点(() => {
     请求1 = fetch(url('refresh'));
     请求2 = fetch(url('getRealCount'));
-}}});
+});
 document = {querySelectorAll: s => ({'.kd-cq-querypanel-compact-item': 过滤,
     '.kd-cq-toolbar-item[data-btn-key]': [刷新]}[s] || [])};
 const 任务 = {组织: '样本组织', 期间: '2026年11期', 起日: '2026-11-20', 止日: '2026-11-30', 状态: ['已审核']};
@@ -2906,10 +3019,10 @@ const 过滤 = [控件('核算组织', [], '样本组织'), 控件('记账日期
     控件('状态', [], '暂存、已提交、已审核、已作废')];
 const url = ac => `/ierp/form/batchInvokeAction.do?f=gl_voucher&ac=${ac}`;
 let 请求1, 请求2;
-const 刷新 = 节点('刷新', {__reactPropsSample: {onClick() {
+const 刷新 = 刷新节点(() => {
     请求1 = fetch(url('refresh'));
     请求2 = fetch(url('getRealCount'));
-}}});
+});
 const 选框 = 节点('', {type: 'checkbox', checked: false, __reactFiberSample: {memoizedProps: {}, return: null}});
 const 选中值 = [];
 const 表格属性 = {primaryKey: r => r.rk, dataSource: [{rk: 'rk1'}, {rk: 'rk2'}],

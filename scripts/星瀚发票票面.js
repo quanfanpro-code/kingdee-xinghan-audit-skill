@@ -77,44 +77,110 @@ async function (动作, 参数) {
         if (票号 && !文件列表) return;
         const list = 文件列表?.v?.list;
         const 文件组 = Array.isArray(list) ? list.map(o => ({downloadUrl: 报账下载地址(o?.downloadUrl), fileName: o?.fileName})) : [];
-        报账.当前 = {serialNo, 票号, 文件组};
+        报账.当前 = {serialNo, 票号, 文件组,
+            是封面: !票号 && 字段.get("l_key_1")?.text === "封面编号" && 字段.get("l_key_2")?.text === "采集时间"};
     }
     function 读取报账清单(报账) {
         const 回报 = 票号 => 完成({票号, 模式: "rim"});
+        const 已核封面 = 报账.已核封面 ??= new Set();
         const {应有, 当前, 已读} = 报账;
         if (应有 === 0) return 回报([]);
         if (应有 === undefined || !当前) return null;
         if (报账.待切换 && !报账.待切换.endsWith(当前.serialNo)) return null;
-        if (!当前.票号) return 错误("报账发票缺少发票号码");
-        if (!当前.文件组.length || 当前.文件组.some(o => !o.downloadUrl)) return 错误("报账发票缺少有效的同源下载链接");
-        if (应有 === 1) {
-            已读.set(当前.serialNo, 当前);
-            return 回报([当前.票号]);
+        if (!当前.票号 && !当前.是封面) return 错误("报账发票缺少发票号码");
+        if (!当前.是封面 && (!当前.文件组.length || 当前.文件组.some(o => !o.downloadUrl))) {
+            return 错误("报账发票缺少有效的同源下载链接");
         }
         const 各窗卡片 = [...document.querySelectorAll(".kd-cq-bill-modal")].filter(可见)
             .map(e => [...e.querySelectorAll('[id^="typeflexpanel1_"]')].filter(可见)).filter(o => o.length);
         if (各窗卡片.length > 1) return 错误("无法唯一确定本次凭证的报账发票弹窗");
         const 卡片 = 各窗卡片[0];
-        if (卡片?.length !== 应有) return null;
+        const 单票快路 = 应有 === 1 && !当前.是封面 && !已核封面.size && !报账.待切换
+            && (卡片 ? 卡片.length === 1 && 卡片[0].id.endsWith(当前.serialNo) : true);
+        if (单票快路) {
+            已读.set(当前.serialNo, 当前);
+            return 回报([当前.票号]);
+        }
+        if (!卡片 || 卡片.length < 应有) return null;
         const 命中 = 卡片.filter(e => e.id.endsWith(当前.serialNo));
         if (命中.length !== 1) return 错误("报账发票流水号无法唯一对应当前卡片");
         const 当前卡片 = 命中[0].id;
-        if ([...已读].some(([id, 项]) => id !== 当前卡片 && 项.票号 === 当前.票号)) {
-            return 错误("报账发票卡片存在重复票号，无法核实文件归属");
+        if (当前.是封面) {
+            已核封面.add(当前卡片);
+        } else {
+            if ([...已读].some(([id, 项]) => id !== 当前卡片 && 项.票号 === 当前.票号)) {
+                return 错误("报账发票卡片存在重复票号，无法核实文件归属");
+            }
+            已读.set(当前卡片, 当前);
         }
-        已读.set(当前卡片, 当前);
         报账.待切换 = null;
-        const 下一张 = 卡片.find(e => !已读.has(e.id));
-        if (!下一张) return 回报(卡片.map(e => 已读.get(e.id).票号));
-        for (let e = 下一张; e && !e.matches?.(".kd-cq-bill-modal"); e = e.parentElement) {
-            const p = 接口.属性节点(e);
-            if (typeof p?.onClick !== "function") continue;
-            报账.待切换 = 下一张.id;
-            p.onClick({type: "click", target: 下一张, currentTarget: e, nativeEvent: {target: 下一张},
-                preventDefault() {}, stopPropagation() {}});
-            return null;
+        const 下一张 = 卡片.find(e => !已读.has(e.id) && !已核封面.has(e.id));
+        if (!下一张) {
+            if (已读.size !== 应有 || 卡片.some(e => !已读.has(e.id) && !已核封面.has(e.id))) {
+                return 错误("报账发票卡片数量与应有发票数不符");
+            }
+            return 回报(卡片.filter(e => 已读.has(e.id)).map(e => 已读.get(e.id).票号));
         }
-        return 错误("未定位到下一张报账发票卡片的切换动作");
+        const 目标 = 取报账卡片组件(下一张);
+        if (!目标) return 错误("报账发票卡片切换组件形态不符");
+        if (目标.属性.getLocked(目标.属性.model)) return 错误("报账发票卡片已锁定，已停止切换");
+        const 动作 = 取报账卡片切换动作(报账);
+        if (typeof 动作 !== "function") return 错误("报账发票卡片切换动作不唯一或不可用");
+        报账.待切换 = 下一张.id;
+        try {
+            目标.属性.dispatch(动作(目标.属性.model, []));
+        } catch {
+            报账.待切换 = null;
+            return 错误("报账发票卡片切换动作执行失败");
+        }
+        return null;
+    }
+    function 取报账卡片组件(卡片) {
+        const 键 = Object.getOwnPropertyNames(卡片).find(k => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+        for (let 纤维 = 键 ? 卡片[键] : null; 纤维; 纤维 = 纤维.return) {
+            if (纤维.stateNode?.matches?.(".kd-cq-bill-modal")) break;
+            const 实例 = 纤维.stateNode;
+            if (!实例 || 实例.nodeType) continue;
+            const 属性 = 实例.props;
+            if (!属性?.model || typeof 属性.dispatch !== "function" || typeof 属性.getLocked !== "function") continue;
+            if (String(属性.model.key) !== 卡片.id) continue;
+            const 处理 = 纤维.type?.prototype?.handleClick;
+            if (typeof 处理 !== "function") continue;
+            const 签名 = 处理.toString().replace(/\s+/g, "").replace(/^(?:function[\w$]*|[\w$]+)\(/, "function(");
+            if (!/^function\(e\)\{e\.stopPropagation\(\);vart=this\.props,r=t\.model,n=t\.dispatch;this\.props\.getLocked\(r\)\|\|n\(\(0,[\w$]+\.click\)\(r,\[\]\)\)\}$/.test(签名)) continue;
+            return {属性};
+        }
+        return null;
+    }
+    function 取报账卡片切换动作(报账) {
+        if (报账.卡片切换动作) return 报账.卡片切换动作;
+        const 模块 = window["webpackJsonp_bos-platform"];
+        if (!Array.isArray(模块)) return null;
+        const 原型 = /(?:function[\w$]*|[\w$]+)\(e\)\{e\.stopPropagation\(\);vart=this\.props,r=t\.model,n=t\.dispatch;this\.props\.getLocked\(r\)\|\|n\(\(0,([\w$]+)\.click\)\(r,\[\]\)\)\}/g;
+        const 工厂动作 = new Set();
+        let 匹配数 = 0;
+        for (const [, 定义] of 模块) for (const [, f] of Object.entries(定义 || {})) {
+            if (typeof f !== "function") continue;
+            const 源 = f.toString().replace(/\s+/g, "");
+            for (const 匹配 of 源.matchAll(原型)) {
+                匹配数++;
+                const 变量 = 匹配[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                const 赋值 = new RegExp("(?:^|[,;{]|\\b(?:var|let|const))" + 变量 + "=[\\w$]+\\((\\d+)\\)").exec(源);
+                if (!赋值) return null;
+                工厂动作.add(赋值[1]);
+            }
+        }
+        if (!匹配数 || 工厂动作.size !== 1) return null;
+        const 编号 = [...工厂动作][0];
+        let 动作;
+        try {
+            模块.push([["xinghanInvoiceAction" + Date.now()], {}, require => {
+                动作 = require(编号)?.click;
+            }]);
+        } catch { return null; }
+        if (typeof 动作 !== "function") return null;
+        报账.卡片切换动作 = 动作;
+        return 动作;
     }
     function 安装监听(状态) {
         const old = window.fetch;

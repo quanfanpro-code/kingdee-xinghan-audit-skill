@@ -181,7 +181,7 @@ const 控件 = (名称, 输入组 = [], 附加文字 = '') => 节点(名称 + �
             self.assertEqual(数据["total"], 5)
             self.assertEqual(数据["证据"]["总数依据"], "分页组件total")
             self.assertEqual(数据["证据"]["下载"]["归属判定"], "同源取件路径与全部查询键值一致")
-            self.assertTrue(数据["证据"]["确认"]["现场待验"])
+            self.assertFalse(数据["证据"]["确认"]["现场待验"])
             self.assertIn("已核实", 数据["证据"]["确认"]["业务确认接口"])
             # 一次整段查询：打开与刷新各一次；不再整表翻页，也不逐期轮询。
             self.assertEqual([项 for 项 in 浏览.调用 if 项[0] == "打开"], [("打开", "gl_voucher", "列表")])
@@ -665,7 +665,7 @@ assert.deepEqual(动作('导出响应', {}), {完成: true, 监视已建立: fal
             self.assertEqual(数据["证据"]["总数依据"], "分页组件total")
             确认 = 数据["证据"]["确认"]
             self.assertEqual((确认["方式"], 确认["opk"]), ("业务确认接口", "exportlistbyselectfields"))
-            self.assertTrue(确认["现场待验"])
+            self.assertFalse(确认["现场待验"])
             self.assertIn("已核实", 确认["业务确认接口"])
             self.assertEqual(确认["诊断"]["调用次数"], 1)
             self.assertEqual(确认["诊断"]["DOM点击次数"], 0)

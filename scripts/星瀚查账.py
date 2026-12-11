@@ -916,7 +916,9 @@ class 会话:
         for 索引, 起点 in enumerate(range(0, len(源码), 8000)):
             运算 = "=" if 索引 == 0 else "+="
             片段 = json.dumps(源码[起点:起点 + 8000], ensure_ascii=False)
-            self.浏览器("eval", "--tab", self.页, f"(window.__星瀚代码 {运算} {片段}, true)", 超时=超时)
+            # 自执行函数可以避免 OpenCLI 2.0.3 把分片中的箭头误当成外层函数。
+            self.浏览器("eval", "--tab", self.页,
+                       f"(function () {{ window.__星瀚代码 {运算} {片段}; return true; }})()", 超时=超时)
         self.浏览器("eval", "--tab", self.页,
                    f"({名称} = (0, eval)('(' + window.__星瀚代码 + ')'), delete window.__星瀚代码, typeof {名称} === 'function')",
                    超时=超时)

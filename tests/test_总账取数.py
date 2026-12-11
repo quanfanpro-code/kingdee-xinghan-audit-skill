@@ -2593,7 +2593,9 @@ assert.match((await 打开('00002')).错误, /发票号码/);
         浏览.页 = "tab-1"
         浏览.接口页 = "tab-1"
         填充 = "a" * 34000
-        浏览.网页程序 = f'function (arg) {{ const s = "{填充}"; return {{长度: s.length, 动作: arg.动作}}; }}'
+        重复语句 = "arg.暂存 = () => 1;\n" * 750
+        浏览.网页程序 = (f'function (arg) {{ const s = "{填充}";\n'
+                    f'{重复语句}return {{长度: s.length, 动作: arg.动作}}; }}')
         脚本序列 = []
 
         def 模拟浏览器(*参数, 超时=35):
@@ -2607,8 +2609,18 @@ assert.match((await 打开('00002')).错误, /发票号码/);
         浏览.浏览器 = 模拟浏览器
         浏览.页面("准备")
         self.assertGreater(len(脚本序列), 2)
-        代码 = "const window = {};\n" + "\n".join(f"var __r = ({s});" for s in 脚本序列) + (
-            "\nif (typeof window.__星瀚固定动作 !== 'function') throw new Error('未挂载');\n"
+        # 按 OpenCLI 2.0.3 的 wrapForEval 判定执行，覆盖分片文本含箭头时的误判。
+        代码 = r"""
+const window = {};
+function wrapForEval(code) {
+    if (/^\([\s\S]*\)\s*\(.*\)\s*$/.test(code)) return code;
+    if (/^(async\s+)?(\([^)]*\)|[A-Za-z_]\w*)\s*=>/.test(code)) return `(${code})()`;
+    if (/^(async\s+)?function[\s(]/.test(code)) return `(${code})()`;
+    return code;
+}
+for (const 命令 of 脚本序列占位) eval(wrapForEval(命令));
+""".replace("脚本序列占位", json.dumps(脚本序列, ensure_ascii=False)) + (
+            "if (typeof window.__星瀚固定动作 !== 'function') throw new Error('未挂载');\n"
             "const out = window.__星瀚固定动作({动作: '准备'});\n"
             "if (out.长度 !== 34000 || out.动作 !== '准备') throw new Error(JSON.stringify(out));\n"
         )
